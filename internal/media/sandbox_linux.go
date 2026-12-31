@@ -285,9 +285,16 @@ func fsPart(workspace string) wrapPart {
 // bwrapArgs builds the mount choreography, order being the whole point: the
 // user namespace first (an unprivileged caller can build a mount namespace
 // only inside one — the same order the network half measured), the device and
-// proc trees a media tool needs, then the read-only root, the workspace bound
-// back read-write over it, and a fresh /tmp on top of the ro view so ffmpeg's
-// scratch space works and nothing written there outlives the child. The
+// proc trees a media tool needs, the read-only root, a fresh /tmp on top of
+// it so ffmpeg's scratch space works and nothing written there outlives the
+// child, and only then the workspace bound back read-write — after the tmpfs,
+// because a workspace that lives under /tmp (a test scratch dir, a user's
+// TMPDIR) must land on top of the fresh tmpfs, not under it. That order is
+// measured, not stylistic: bubblewrap 0.8.0 (the container rig) sorts mounts
+// by destination and hides the difference, while 0.4.0 — what Kylin V10
+// ships, D13's own target — applies them in argv order, and with the bind
+// first the child lost its workspace entirely (the render leg answered "No
+// such file", the write leg refused, the cancel probe never came up). The
 // trailing "--" hands the rest to the child verbatim, like every wrapper in
 // this package.
 func bwrapArgs(workspace string) []string {
@@ -296,8 +303,8 @@ func bwrapArgs(workspace string) []string {
 		"--dev", "/dev",
 		"--proc", "/proc",
 		"--ro-bind", "/", "/",
-		"--bind", workspace, workspace,
 		"--tmpfs", "/tmp",
+		"--bind", workspace, workspace,
 		"--",
 	}
 }

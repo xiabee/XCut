@@ -640,14 +640,21 @@ func awaitMarker(t *testing.T, marker string) {
 // there is the outermost wrapper, not the encoder; a kill that stops at the
 // wrapper strands the work (Windows answers with the kill-on-close job object;
 // the boundary here is what Linux does instead).
-func runCancelProbe(t *testing.T) {
+// runCancelProbe runs the cancellation leg with its marker in dir — which
+// the fs rung must pass as its own workspace: the fresh /tmp the bind recipe
+// mounts hides every other host path under /tmp, and a marker written to a
+// sibling scratch directory never reaches the host (the probe then reads
+// "never came up" on a child that is running fine).
+func runCancelProbe(t *testing.T, dir string) {
 	t.Helper()
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3 to sleep under the wrap")
 	}
 	token := "xcut-cancel-probe-" + strconv.Itoa(os.Getpid())
-	dir := t.TempDir()
+	if dir == "" {
+		dir = t.TempDir()
+	}
 	marker := filepath.Join(dir, "up")
 	// The token rides in the child's argv (a variable assignment is enough):
 	// the /proc scan identifies the child by its command line, and the first
@@ -706,7 +713,7 @@ func TestCancelReachesThroughTheWrap(t *testing.T) {
 	withCapForTest(t, 0)
 	withPolicyForTest(t, SandboxPolicy{NetIsolation: true})
 	requireNetArmed(t)
-	runCancelProbe(t)
+	runCancelProbe(t, "")
 }
 
 // TestCancelReachesThroughTheChain is the same claim one wrapper deeper: scope
@@ -721,7 +728,7 @@ func TestCancelReachesThroughTheChain(t *testing.T) {
 	withCapForTest(t, 64)
 	withPolicyForTest(t, SandboxPolicy{NetIsolation: true})
 	requireScope(t)
-	runCancelProbe(t)
+	runCancelProbe(t, "")
 }
 
 // runRenderParityLeg is the shared body of the two parity tests: the same
@@ -730,7 +737,11 @@ func TestCancelReachesThroughTheChain(t *testing.T) {
 // equality: a wrap that cost the encoder anything (threads, code paths, output
 // handling) would show in the bytes. testmedia's own fixtures stand on the
 // same determinism.
-func runRenderParityLeg(t *testing.T) {
+// runRenderParityLeg writes its fixture and both renders into dir — the fs
+// rung passes its workspace, because the fresh /tmp it mounts hides every
+// other host path under /tmp (measured on the Kylin node: a sibling scratch
+// directory made the wrapped ffmpeg answer "No such file" for its input).
+func runRenderParityLeg(t *testing.T, dir string) {
 	t.Helper()
 	if !testmedia.HasFFmpeg() {
 		t.Skip("no ffmpeg to render with")
@@ -739,7 +750,9 @@ func runRenderParityLeg(t *testing.T) {
 	if err != nil {
 		t.Skip("no ffmpeg on PATH")
 	}
-	dir := t.TempDir()
+	if dir == "" {
+		dir = t.TempDir()
+	}
 	src, err := testmedia.Generate(dir, "src.mp4", testmedia.DefaultFixture(), 320, 240, 15)
 	if err != nil {
 		t.Fatalf("fixture generation failed: %v", err)
@@ -792,7 +805,7 @@ func TestNetnsRenderMatchesTheBareRender(t *testing.T) {
 	withCapForTest(t, 0)
 	withPolicyForTest(t, SandboxPolicy{NetIsolation: true})
 	requireNetArmed(t)
-	runRenderParityLeg(t)
+	runRenderParityLeg(t, "")
 }
 
 // TestFsRenderMatchesTheBareRender is the same parity claim for the fs rung:
@@ -800,10 +813,11 @@ func TestNetnsRenderMatchesTheBareRender(t *testing.T) {
 // bytes — ffmpeg reads the fixture by path, scratches in the fresh /tmp, and
 // writes the output into the workspace.
 func TestFsRenderMatchesTheBareRender(t *testing.T) {
+	ws := t.TempDir()
 	withCapForTest(t, 0)
-	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: ws})
 	requireFsArmed(t)
-	runRenderParityLeg(t)
+	runRenderParityLeg(t, ws)
 }
 
 // requireFsArmed skips when the filesystem half cannot arm here — bwrap
@@ -938,10 +952,11 @@ func TestFsTmpIsFresh(t *testing.T) {
 // (its --pid shields the child; this rung has no such shield, and the leg is
 // what keeps that difference true if either wrap changes).
 func TestCancelReachesThroughTheFsWrap(t *testing.T) {
+	ws := t.TempDir()
 	withCapForTest(t, 0)
-	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: ws})
 	requireFsArmed(t)
-	runCancelProbe(t)
+	runCancelProbe(t, ws)
 }
 
 // TestNetFsChain pins the combined spelling end to end: net+fs arms both
@@ -1000,7 +1015,11 @@ func TestBwrapRefusalLeavesNetArmed(t *testing.T) {
 		FSIsolation:  true,
 		Workspace:    t.TempDir(),
 	})
-	dir := fakeTool(t, "bwrap", "echo 'bwrap: Can't find create namespace' >&2; exit 1")
+	// The refusal line is quoted for a POSIX shell: an apostrophe inside
+	// single quotes ended the quoting early, and the stub died on its own
+	// syntax error instead of saying why (measured on the Kylin node, whose
+	// /bin/sh is dash) — the posture then quoted the shell, not the refusal.
+	dir := fakeTool(t, "bwrap", "echo \"bwrap: Can't find create namespace\" >&2; exit 1")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	resetSandbox()
 
@@ -1057,6 +1076,22 @@ func TestFsOnlyArgvIsWellFormed(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv is missing %q: %v", want, gotArgs)
 		}
+	}
+	// The fresh /tmp must be mounted BEFORE the workspace bind: older bwrap
+	// (0.4.0, Kylin V10) applies mounts in argv order, and a workspace under
+	// /tmp bound first was then hidden by the tmpfs. 0.8.0 sorts by
+	// destination, so only the argv can pin this on every host.
+	tmpAt, bindAt := -1, -1
+	for i := 0; i+1 < len(gotArgs); i++ {
+		if gotArgs[i] == "--tmpfs" && gotArgs[i+1] == "/tmp" {
+			tmpAt = i
+		}
+		if gotArgs[i] == "--bind" && gotArgs[i+1] == ws {
+			bindAt = i
+		}
+	}
+	if tmpAt < 0 || bindAt < 0 || tmpAt > bindAt {
+		t.Errorf("fresh /tmp must precede the workspace bind in the argv (tmpfs at %d, bind at %d): %v", tmpAt, bindAt, gotArgs)
 	}
 	dash := -1
 	for i, a := range gotArgs {
