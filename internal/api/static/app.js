@@ -1406,6 +1406,12 @@ function playClipAt(c, sourceAt) {
   const video = $("clip-preview");
   if (!video || !currentProject || !c.asset_id) return;
   video.hidden = false;
+  // Play the preview at the clip's speed: the strip's playhead multiplies
+  // currentTime by speed, and a preview stuck at 1× drifted from it on every
+  // retimed clip. HTMLMediaElement rejects rates outside its supported range,
+  // so clamp to the spec's safe band and keep the exception local.
+  const rate = c.speed > 0 ? c.speed : 1;
+  try { video.playbackRate = Math.min(Math.max(rate, 0.0625), 16); } catch (_) { /* unsupported rate */ }
   if (!video.src.includes(`/assets/${encodeURIComponent(c.asset_id)}/`)) {
     video.src = `/api/v1/projects/${currentProject.id}/assets/${encodeURIComponent(c.asset_id)}/file`;
   }
@@ -1419,15 +1425,24 @@ function playClipAt(c, sourceAt) {
   else video.addEventListener("loadedmetadata", seek, { once: true });
 }
 
-// The playhead mirrors the per-clip preview's position over the strip.
+// The playhead mirrors the per-clip preview's position over the strip, and
+// the preview stops at the clip's out point: the element plays the source
+// file, which runs past source_end into footage the reel cuts away — stopping
+// there is what makes the trim preview the clip that will actually render.
 $("clip-preview").addEventListener("timeupdate", () => {
-  const ph = document.getElementById("tl-playhead");
-  if (!ph || selectedIndex < 0 || !clipEdits) return;
+  const video = $("clip-preview");
+  if (!clipEdits || selectedIndex < 0) return;
   const c = clipEdits[selectedIndex];
   if (!c) return;
+  if (c.source_end > 0 && video.currentTime >= c.source_end) {
+    video.pause();
+  }
+  const ph = document.getElementById("tl-playhead");
+  if (!ph) return;
   const strip = document.getElementById("tl-strip");
   const total = Math.max(totalDuration(), 0.001);
-  const p = c.timeline_start + $("clip-preview").currentTime * (c.speed > 0 ? c.speed : 1);
+  const shown = c.source_end > 0 ? Math.min(video.currentTime, c.source_end) : video.currentTime;
+  const p = c.timeline_start + shown * (c.speed > 0 ? c.speed : 1);
   ph.style.left = (p / total) * (strip.clientWidth - 4) + 2 + "px";
 });
 

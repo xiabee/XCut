@@ -615,3 +615,53 @@ func sectionFrom(js string, start int) string {
 	}
 	return body[:end]
 }
+
+// TestClipPreviewStopsAtItsOutPointAndKeepsItsSpeed pins the preview's two
+// corrections to what it actually shows: the element plays the source file,
+// so without stopping at source_end it ran past the out point into footage the
+// reel cuts away, and without playbackRate a retimed clip played at 1× while
+// the strip's playhead assumed the clip's speed. Both are silent visual lies
+// about the trim the user is looking at, so both are pinned.
+func TestClipPreviewStopsAtItsOutPointAndKeepsItsSpeed(t *testing.T) {
+	js := staticFile(t, "static/app.js")
+
+	start := strings.Index(js, "function playClipAt(")
+	if start < 0 {
+		t.Fatal("app.js has no playClipAt function")
+	}
+	playBody := sectionFrom(js, start)
+	if !strings.Contains(playBody, "const rate = c.speed > 0 ? c.speed : 1;") {
+		t.Error("playClipAt no longer derives the preview rate from the clip's speed")
+	}
+	if !strings.Contains(playBody, `try { video.playbackRate = Math.min(Math.max(rate, 0.0625), 16); } catch (_) { /* unsupported rate */ }`) {
+		t.Error("playClipAt no longer applies the clip's speed to the preview player — a retimed clip would preview at 1× while the playhead assumes its speed")
+	}
+
+	start = strings.Index(js, `$("clip-preview").addEventListener("timeupdate"`)
+	if start < 0 {
+		t.Fatal("app.js has no clip-preview timeupdate listener")
+	}
+	body := js[start:]
+	if end := strings.Index(body, "\n});"); end >= 0 {
+		body = body[:end]
+	}
+	// The stop check comes before the playhead update, and it pauses the
+	// element (not the strip playhead) at the clip's out point.
+	stopAt := strings.Index(body, "if (c.source_end > 0 && video.currentTime >= c.source_end) {")
+	pauseAt := strings.Index(body, "video.pause();")
+	if stopAt < 0 || pauseAt < 0 {
+		t.Fatal("the preview's timeupdate listener no longer stops the element at source_end — playback would run past the clip's out point")
+	}
+	if pauseAt < stopAt {
+		t.Error("timeupdate pauses before the out-point check")
+	}
+	if !strings.Contains(body, "const shown = c.source_end > 0 ? Math.min(video.currentTime, c.source_end) : video.currentTime;") {
+		t.Error("the playhead no longer clamps to source_end — it would be drawn past the clip while the element sits at its out point")
+	}
+	if !strings.Contains(body, "const p = c.timeline_start + shown * (c.speed > 0 ? c.speed : 1);") {
+		t.Error("the playhead position no longer maps the shown source time through the clip's speed")
+	}
+	if strings.Contains(body, `$("clip-preview").currentTime`) {
+		t.Error("the timeupdate listener reads the player through a fresh $(...) lookup again — the element is captured once as video")
+	}
+}
