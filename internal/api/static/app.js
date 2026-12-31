@@ -356,6 +356,9 @@ $("new-project").addEventListener("submit", async (e) => {
 });
 
 function selectProject(p) {
+  // A changed working copy is the only copy of those trims until Save
+  // succeeds: switching projects asks before it throws them away.
+  if (isDirty() && !window.confirm(t("Discard unsaved timeline changes?"))) return;
   currentProject = p;
   try { localStorage.setItem("xcut_project", p.id); } catch (_) { /* private mode etc. */ }
   $("project-view").hidden = false;
@@ -895,12 +898,71 @@ let dragIndex = -1;       // clipEdits index being dragged (HTML5 DnD reorder)
 let selectedIndex = -1;   // clip open in the inspector
 let timelineBeat = null;  // derived `beat` from the envelope; null = the document states no grid
 
+// Editing history and the dirty flag. The working copy is the user's only
+// copy of a trim until "Save changes" succeeds — before this the page could
+// not tell a changed document from a loaded one: Save was enabled on every
+// loaded timeline, switching projects dropped edits without a word, and a
+// closed tab lost them. savedSig is the JSON of clipEdits as last loaded
+// from the server (or saved to it); isDirty() compares against it. The undo
+// stack holds pre-edit snapshots (capped), the redo stack the ones undone
+// since. Both reset whenever a document is (re)loaded from the server, so
+// undo never crosses a save, a refresh or a project switch.
+const UNDO_LIMIT = 50;
+let savedSig = null;
+let undoStack = [];
+let redoStack = [];
+
+function clipSig() { return clipEdits ? JSON.stringify(clipEdits) : null; }
+function isDirty() { return clipEdits !== null && savedSig !== null && clipSig() !== savedSig; }
+function markSaved() { savedSig = clipEdits ? JSON.stringify(clipEdits) : null; }
+function resetHistory() { savedSig = null; undoStack = []; redoStack = []; }
+
+// rememberUndo records the state a mutation is about to replace. Pass a
+// snapshot when the mutation began earlier (a drag trims on every pointermove
+// and commits once on pointerup, so it captures before the first move).
+function rememberUndo(snapshot) {
+  const snap = snapshot !== undefined ? snapshot : clipSig();
+  if (snap === null) return;
+  undoStack.push(snap);
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  redoStack = [];
+}
+
+function restoreSnapshot(snap) {
+  if (snap === null) return;
+  clipEdits = JSON.parse(snap);
+  selectedIndex = -1;
+  relayoutClips(clipEdits);
+  renderTimeline();
+}
+
+function undoEdit() {
+  if (!clipEdits) return;
+  const cur = clipSig();
+  while (undoStack.length) {
+    const prev = undoStack.pop();
+    if (prev === cur) continue;
+    redoStack.push(cur);
+    restoreSnapshot(prev);
+    return;
+  }
+}
+
+function redoEdit() {
+  if (!clipEdits || redoStack.length === 0) return;
+  const cur = clipSig();
+  const next = redoStack.pop();
+  undoStack.push(cur);
+  restoreSnapshot(next);
+}
+
 async function refreshTimeline() {
   timelineDoc = null;
   clipEdits = null;
   dragIndex = -1;
   selectedIndex = -1;
   timelineBeat = null;
+  resetHistory();
   const prev = $("clip-preview");
   if (prev) { prev.hidden = true; prev.removeAttribute("src"); prev.load(); }
   renderInspector();
@@ -917,6 +979,7 @@ async function refreshTimeline() {
     if (projectChangedSince(pid)) return; // stale: A's document must not become B's editing state
     timelineDoc = env.timeline;
     clipEdits = JSON.parse(JSON.stringify(timelineDoc.tracks[0].clips));
+    markSaved();
     $("btn-tl-restore").hidden = !env.has_backup;
     pacing = env.pacing || null;
     timelineBeat = env.beat || null;
@@ -1114,8 +1177,13 @@ function renderTimeline() {
   const strip = $("tl-strip");
   strip.innerHTML = "";
   const has = Array.isArray(clipEdits) && clipEdits.length > 0;
-  $("btn-tl-save").disabled = !clipEdits;
+  // Save wakes only for a changed document (a freshly loaded timeline has
+  // nothing to save), and the status beside the buttons says so in words —
+  // the dirty state has to be visible before the user loses it.
+  const dirty = isDirty();
+  $("btn-tl-save").disabled = !clipEdits || !dirty;
   $("btn-tl-reset").disabled = !clipEdits;
+  $("tl-status").textContent = dirty ? t("unsaved changes — Ctrl+Z to undo") : "";
   if (!has) $("btn-tl-restore").hidden = true;
   if (!has) {
     const empty = document.createElement("div");
@@ -1219,6 +1287,7 @@ function renderTimeline() {
       e.preventDefault();
       block.classList.remove("tl-drop-hint");
       if (dragIndex < 0 || dragIndex === i) return;
+      rememberUndo();
       const [moved] = clipEdits.splice(dragIndex, 1);
       clipEdits.splice(i, 0, moved);
       if (selectedIndex === dragIndex) selectedIndex = i;
@@ -1279,6 +1348,7 @@ function attachTrim(block, handle, other, i, dir, px, total) {
     const startX = e.clientX;
     const clip = clipEdits[i];
     const orig = dir < 0 ? clip.source_start : clip.source_end;
+    const before = clipSig();
     const secsPerPx = total / Math.max(strip.clientWidth, 1);
     // One render per frame, not per pointer event: a drag delivers several
     // pointermoves per frame and each one rebuilt the whole strip.
@@ -1300,6 +1370,7 @@ function attachTrim(block, handle, other, i, dir, px, total) {
       window.removeEventListener("pointerup", up);
       if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
       relayoutClips(clipEdits);
+      if (clipSig() !== before) rememberUndo(before);
       renderTimeline();
     };
     window.addEventListener("pointermove", move);
@@ -1482,6 +1553,7 @@ function renderInspector() {
       banner(t("Trim rejected: out must be after in"));
       return;
     }
+    rememberUndo();
     c.source_start = ns;
     c.source_end = ne;
     const sp = parseFloat(speed.value);
@@ -1539,6 +1611,7 @@ function renderInspector() {
   btnRemove.textContent = c._removed ? t("undo remove") : t("remove");
   btnRemove.className = "danger";
   btnRemove.addEventListener("click", () => {
+    rememberUndo();
     c._removed = !c._removed;
     selectedIndex = -1;
     relayoutClips(clipEdits);
@@ -1635,15 +1708,33 @@ document.addEventListener("keydown", (e) => {
   if ((e.key === "Delete" || e.key === "Backspace") && selectedIndex >= 0 && clipEdits) {
     e.preventDefault();
     const c = clipEdits[selectedIndex];
-    if (c) c._removed = !c._removed;
+    if (c) { rememberUndo(); c._removed = !c._removed; }
     selectedIndex = -1;
     renderTimeline();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    if (e.shiftKey) redoEdit(); else undoEdit();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "y") {
+    e.preventDefault();
+    redoEdit();
     return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
     e.preventDefault();
     if (!$("btn-tl-save").disabled) saveTimeline();
   }
+});
+
+// Leaving the page with unsaved trims asks first — the browser's own dialog
+// is the only one that can still stop a close.
+window.addEventListener("beforeunload", (e) => {
+  if (!isDirty()) return;
+  e.preventDefault();
+  e.returnValue = "";
 });
 
 /* ---------- wiring ---------- */

@@ -214,6 +214,8 @@ window.XCUT_I18N = {
     "built": "本次生成",
     "relaid": "按新画幅重排",
     "skipped": "跳过",
-    "The one-tap export failed: {msg}": "一键成片失败：{msg}"
+    "The one-tap export failed: {msg}": "一键成片失败：{msg}",
+    "unsaved changes — Ctrl+Z to undo": "有未保存的修改 — Ctrl+Z 撤销",
+    "Discard unsaved timeline changes?": "放弃未保存的时间线修改？"
   }
 };

@@ -230,9 +230,10 @@ func TestTheStripPreviewsTheSaveLayout(t *testing.T) {
 	if n := strings.Count(js, "function relayoutClips("); n != 1 {
 		t.Fatalf("relayoutClips is defined %d times, want exactly one", n)
 	}
-	// drop reorder, trim-handle release, inspector Apply, remove/undo remove.
-	if n := strings.Count(js, "relayoutClips(clipEdits)"); n != 4 {
-		t.Errorf("relayoutClips(clipEdits) is called %d times, want 4 (drop, trim release, Apply, remove) — an editing path that skips it previews a layout the save will not write", n)
+	// drop reorder, trim-handle release, inspector Apply, remove/undo remove,
+	// undo/redo restore.
+	if n := strings.Count(js, "relayoutClips(clipEdits)"); n != 5 {
+		t.Errorf("relayoutClips(clipEdits) is called %d times, want 5 (drop, trim release, Apply, remove, undo/redo restore) — an editing path that skips it previews a layout the save will not write", n)
 	}
 	if n := strings.Count(js, "relayoutClips(kept)"); n != 1 {
 		t.Errorf("saveTimeline must derive the document's layout from relayoutClips(kept), found %d call(s)", n)
@@ -460,4 +461,157 @@ func TestTheStyleNoteReadsTheDocumentProvenance(t *testing.T) {
 			t.Errorf("app.js does not render the provenance sentence %q through tf()", key)
 		}
 	}
+}
+
+// TestTimelineEditsAreDirtyUndoableAndGuarded: the working copy (clipEdits)
+// is the user's only copy of a trim until Save succeeds. Before this the page
+// could not tell a changed document from a loaded one — Save was enabled on
+// every loaded timeline, switching projects dropped edits without a word, and
+// a closed tab lost them. The rules pinned here:
+//
+//   - Save wakes only when the working copy differs from the last loaded or
+//     saved document; Reset keeps its own "anything loaded" condition.
+//   - Every mutation site records an undo snapshot first, and a drag trim
+//     records the snapshot captured before its first pointermove (not the
+//     half-trimmed state at pointerup). The count is pinned so a new mutation
+//     that forgets rememberUndo fails here rather than silently becoming
+//     un-undoable.
+//   - A document load (refreshTimeline) clears savedSig and both stacks, then
+//     marks the freshly loaded copy as saved.
+//   - Ctrl/Cmd+Z undoes, Shift+Ctrl+Z and Ctrl/Cmd+Y redo.
+//   - Leaving the page or switching projects with a dirty copy asks first.
+func TestTimelineEditsAreDirtyUndoableAndGuarded(t *testing.T) {
+	js := staticFile(t, "static/app.js")
+
+	// The dirty test compares the serialized working copy against the last
+	// loaded/saved document — not against timelineDoc, which the working copy
+	// diverges from as soon as something is edited.
+	for _, want := range []string{
+		"function clipSig() { return clipEdits ? JSON.stringify(clipEdits) : null; }",
+		"function isDirty() { return clipEdits !== null && savedSig !== null && clipSig() !== savedSig; }",
+		"function markSaved() { savedSig = clipEdits ? JSON.stringify(clipEdits) : null; }",
+		"function resetHistory() { savedSig = null; undoStack = []; redoStack = []; }",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lost the dirty/history primitive %q", want)
+		}
+	}
+
+	// Save is disabled for a freshly loaded timeline and enabled once the
+	// working copy diverges; Reset stays keyed on "a document is loaded".
+	for _, want := range []string{
+		`$("btn-tl-save").disabled = !clipEdits || !dirty;`,
+		`$("btn-tl-reset").disabled = !clipEdits;`,
+		`$("tl-status").textContent = dirty ? t("unsaved changes — Ctrl+Z to undo") : "";`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("renderTimeline no longer states the dirty condition %q — Save, Reset or the status line would lie about unsaved edits", want)
+		}
+	}
+
+	// Every mutation records the pre-edit snapshot. Count the call sites
+	// (definition + five mutations: drop reorder, inspector apply, inspector
+	// remove toggle, keyboard remove toggle, trim commit).
+	if got := strings.Count(js, "rememberUndo("); got != 6 {
+		t.Errorf("app.js has %d rememberUndo( occurrences, want 6 (definition + five mutation sites) — a new mutation must not skip the undo snapshot", got)
+	}
+	if !strings.Contains(js, "if (undoStack.length > UNDO_LIMIT) undoStack.shift();") {
+		t.Error("undoStack is no longer capped at UNDO_LIMIT — long editing sessions would grow it without bound")
+	}
+	// A drag trims on every pointermove; the snapshot must be the state from
+	// before the first move, and only recorded if the drag actually changed
+	// the document (a click without movement is not an edit).
+	start := strings.Index(js, "function attachTrim(")
+	if start < 0 {
+		t.Fatal("app.js has no attachTrim function")
+	}
+	trimBody := sectionFrom(js, start)
+	for _, want := range []string{
+		"const before = clipSig();",
+		"if (clipSig() !== before) rememberUndo(before);",
+	} {
+		if !strings.Contains(trimBody, want) {
+			t.Errorf("attachTrim no longer records a whole-drag undo snapshot (%q missing) — a moved handle would leave a no-op or half-trimmed undo step", want)
+		}
+	}
+	if strings.Index(trimBody, "const before = clipSig();") > strings.Index(trimBody, "const move = (ev) => {") {
+		t.Error("attachTrim captures its undo snapshot after the pointermove handler — the snapshot must be taken at pointerdown, before the first trim")
+	}
+
+	// Loading a document resets history and marks the copy saved, in that
+	// order (a markSaved before clipEdits is assigned would pin the old sig).
+	loadStart := strings.Index(js, "async function refreshTimeline()")
+	if loadStart < 0 {
+		t.Fatal("app.js has no refreshTimeline function")
+	}
+	loadBody := sectionFrom(js, loadStart)
+	resetAt := strings.Index(loadBody, "resetHistory();")
+	assignAt := strings.Index(loadBody, "clipEdits = JSON.parse(JSON.stringify(timelineDoc.tracks[0].clips));")
+	savedAt := strings.Index(loadBody, "markSaved();")
+	if resetAt < 0 || assignAt < 0 || savedAt < 0 {
+		t.Fatalf("refreshTimeline must resetHistory(), load clipEdits, then markSaved() — got reset=%d assign=%d saved=%d", resetAt, assignAt, savedAt)
+	}
+	if !(resetAt < assignAt && assignAt < savedAt) {
+		t.Errorf("refreshTimeline orders resetHistory/markSaved wrongly (reset=%d assign=%d saved=%d) — stale savedSig or history could leak across loads", resetAt, assignAt, savedAt)
+	}
+
+	// Keyboard: Ctrl/Cmd+Z undoes, Shift+Ctrl/Cmd+Z and Ctrl/Cmd+Y redo,
+	// never from inside a form field.
+	if !strings.Contains(js, `if (e.shiftKey) redoEdit(); else undoEdit();`) {
+		t.Error("the Ctrl/Cmd+Z keydown handler no longer treats Shift as redo")
+	}
+	if !strings.Contains(js, `e.key.toLowerCase() === "y"`) || strings.Count(js, "redoEdit();") < 2 {
+		t.Error("Ctrl/Cmd+Y no longer redoes")
+	}
+
+	// Guards for leaving a dirty copy: project switch confirms first, and the
+	// page asks the browser's beforeunload dialog.
+	projStart := strings.Index(js, "function selectProject(p) {")
+	if projStart < 0 {
+		t.Fatal("app.js has no selectProject function")
+	}
+	projBody := sectionFrom(js, projStart)
+	if !strings.Contains(projBody, `if (isDirty() && !window.confirm(t("Discard unsaved timeline changes?"))) return;`) {
+		t.Error("selectProject no longer asks before discarding a dirty working copy — switching projects would drop unsaved edits silently")
+	}
+	// The confirm must sit before the project is assigned — a check after the
+	// switch would discard the edits before asking.
+	confirmAt := strings.Index(projBody, "Discard unsaved timeline changes?")
+	assignProjAt := strings.Index(projBody, "currentProject = p;")
+	if confirmAt < 0 || assignProjAt < 0 || confirmAt > assignProjAt {
+		t.Error("selectProject confirms after switching currentProject — the edits would already be gone")
+	}
+	unloadAt := strings.Index(js, `window.addEventListener("beforeunload", (e) => {`)
+	if unloadAt < 0 {
+		t.Fatal("app.js has no beforeunload guard — closing a tab with unsaved trims would lose them without a prompt")
+	}
+	unloadBody := sectionFrom(js, unloadAt)
+	if !strings.Contains(unloadBody, "if (!isDirty()) return;") {
+		t.Error("the beforeunload guard no longer keys on isDirty() — it would either always prompt or never prompt")
+	}
+
+	// The two user-facing strings exist in the translation table (the i18n
+	// gates hold the reverse direction: an unused key fails there).
+	i18n := staticFile(t, "static/i18n.js")
+	for _, key := range []string{
+		"unsaved changes — Ctrl+Z to undo",
+		"Discard unsaved timeline changes?",
+	} {
+		if !strings.Contains(i18n, `"`+key+`"`) {
+			t.Errorf("i18n.js has no translation for %q", key)
+		}
+	}
+}
+
+// sectionFrom returns js from start to the next top-level function declaration,
+// so a test can inspect one function's body without anchoring line numbers.
+func sectionFrom(js string, start int) string {
+	body := js[start:]
+	end := len(body)
+	for _, marker := range []string{"\nfunction ", "\nasync function "} {
+		if i := strings.Index(body[1:], marker); i >= 0 && i+1 < end {
+			end = i + 1
+		}
+	}
+	return body[:end]
 }
