@@ -6,6 +6,24 @@ sections are tagged; anything above the newest one is unreleased.
 ## [Unreleased] — after v0.1.9-alpha
 
 ### Added
+- **The timeline editor tracks unsaved changes, undoes/redoes, and guards the
+  way out.** The working copy is compared against the document last loaded
+  from or saved to the server (`savedSig` / `isDirty()`): "Save changes" is
+  disabled on a freshly loaded timeline and wakes only when something actually
+  changed, with a status line beside the buttons ("unsaved changes — Ctrl+Z to
+  undo"). Every mutation path — drop reorder, inspector Apply, inspector and
+  keyboard remove, trim handle release — records a pre-edit snapshot first;
+  the trim records the state captured at pointerdown, before the first
+  pointermove, and only when the drag changed the document. Ctrl/Cmd+Z undoes,
+  Shift+Ctrl/Cmd+Z or Ctrl/Cmd+Y redoes; the undo stack is capped at 50 and
+  both stacks reset on every document load or save, so undo never crosses a
+  reload or project switch. Undo/redo restores through `relayoutClips`, so the
+  strip previews the layout the save will write. Switching projects with a
+  dirty copy confirms first, and `beforeunload` lets the browser ask before a
+  tab closes with unsaved edits. Pinned by
+  `TestTimelineEditsAreDirtyUndoableAndGuarded` (the
+  `TestTheStripPreviewsTheSaveLayout` call count moves 4 → 5 for the restore
+  path), and both new sentences are in `i18n.js` behind the i18n drift gates.
 - **Job lists take `?limit=N`** on `GET /api/v1/jobs` and
   `GET /api/v1/projects/<id>/jobs` (default 50, range 0–500; anything else is
   a `400` validation error). The list is the N most recent finished jobs plus
@@ -127,6 +145,22 @@ sections are tagged; anything above the newest one is unreleased.
   and the one a browser check would have had to catch by eye.
 
 ### Fixed
+- **Audio analyzers decode the original asset even when a video proxy is in
+  use.** `pipeline.analysisInputBase` builds a low-resolution proxy
+  (`libx264 crf 23` plus an **AAC 96 kbps** track) and handed that one file to
+  every analyzer, so the RMS and onset analyzers measured the lossy re-encode
+  instead of the user's audio — quiet passages smeared, transients rounded,
+  onset boundaries drifting by the AAC frame size. `analysis.Options` gains
+  `AudioPath`; `AudioAnalyzer`, `AudioOnsetAnalyzer` and `RustAudioAnalyzer`
+  now decode `audioInput(opts, path)` (the original asset when set, `path`
+  otherwise) while frame-diff and player-presence keep reading the proxy. All
+  three analyzer versions bump to 2 so cached results from the proxy track are
+  recomputed, with no new field in `analysis.ConfigKey`. Measured by
+  `TestAudioAnalyzersDecodeTheSuppliedAudioSource` (loud original beside a
+  silent AAC proxy: loud RMS peak above −50 dBFS and at least 30 dB above the
+  control arm, ≥ 4 onsets against 0 for the proxy-only arm) and
+  `TestProxyAnalysisTakesAudioFromTheOriginal` pinning the pipeline wiring
+  with the proxy off and on.
 - **The canvas export tests wait for the tap's child render, and every API
   test drains live jobs before TempDir cleanup.** The one strike of the first
   win-devops fast gate (855 passed / 12 skipped; green on the isolated retry,
