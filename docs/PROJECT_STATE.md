@@ -3,13 +3,59 @@
 > The single source of truth for "what actually works right now".
 > A future agent reading only this file should know the real state.
 
-Updated: 2027-01-01 00:58 +0800 — session #40's paragraph below is the state
-that holds now; session #39's follows it, then #38's (reconstructed from the
-commits that landed its interrupted tree, since that night never wrote one),
-then #37's.
+Updated: 2027-01-01 01:15 +0800 — session #41's paragraph below is the state
+that holds now; session #40's follows it, then #39's, then #38's
+(reconstructed from the commits that landed its interrupted tree, since that
+night never wrote one), then #37's.
 This section is a session log, read oldest first: the state that holds now is
 the last paragraph before `Verification for the night: …` in the newest
 session paragraph.
+
+Session #41 (2027-01-01 01:00, after #40 pushed) swept the known-issue list
+against the code and landed the three remaining code-shaped items beside it.
+The sweep: no TODO/FIXME in the tree; the `Known Issues` / `ROADMAP` /
+`PERSON_FILTER_ROADMAP` / `SECURITY.md` entries sort into already-closed
+(job-object cap, the Windows 500, the Linux DATA RACE, bwrap mount order, the
+ARM64 FFmpeg pin, canvas-export waits), environment- or kernel-shaped (no
+cargo/gcc on the nodes, TSan VMA, WDAC, hybrid cgroups), and owner decisions
+a session must not take alone (TLS vs the tunnel recipe, read confinement's
+bind-per-import vs workspace-copy choice, tray/auto-update, model registry, a
+second annotated match, the vision sidecar). One entry was stale and ours to
+fix: the proxy still claimed to re-encode audio for RMS/onset, which #40's
+`AudioPath` ended — so the proxy is now video-only (9b15a81):
+`ProxyStore.Ensure` encodes `-an`, and the 640w@6fps proxy of a 60 s 720p
+source measured 2,806,401 → 2,068,029 B (−26.3%) and 1.706–1.772 →
+1.509–1.549 s; `proxy_test.go` now requires no audio stream and the Known
+Issues bullet states the current truth. The embedded UI is served with a
+content ETag, precompressed gzip (`gzip.BestCompression` at boot),
+`Cache-Control: no-cache`, `Vary: Accept-Encoding` and `nosniff` (7b5a59a):
+four assets 148,186 B → 45,900 B (−69.0%) on a gzip request and a bodiless
+304 on a matching `If-None-Match` (per-representation ETags, weak and `*`
+accepted, `gzip;q=0` kept identity, HEAD without a body, unknown/traversal
+paths 404) — pinned by `TestStaticAssetsCarryETagGzipAndRevalidation` and
+`TestStaticAssetHelpers`. The clip preview stops lying about the trim
+(f1f9515): `playClipAt` sets `playbackRate` from the clip's speed (clamped
+0.0625–16) and the `timeupdate` listener pauses the element at `source_end`
+and clamps the strip playhead — before, a retimed clip previewed at 1× while
+the playhead assumed its speed and a trimmed clip played past its out point;
+pinned by `TestClipPreviewStopsAtItsOutPointAndKeepsItsSpeed`. The changelog
+and the two PERFORMANCE rows (2027-01-01) are c4e4fdc. The first fast-gate
+round on c4e4fdc: win-devops PASS 863/12, kylin ONE strike —
+`TestSubtitlesFlow` "duplicate transcribe: 202 … (want 409)" at 0.20 s: the
+fake sidecar is the test binary and answered in milliseconds, so the first
+transcription finished between the two POSTs and the second was a legitimate
+new job; the exclusive-job rule was never broken and the test was measuring
+scheduling luck. Fixed in b010db4 with the existing `blockingSidecar`
+sentinel + `waitForJobState` pattern the restyle test already uses (the four
+other 409 duplicate tests were already gated). Verification for the night:
+after the fix, fast gates on the committed tree c4e4fdc..b010db4 —
+win-devops PASS **863 passed / 12 skipped**, no strike, idle 18 MB / 0 ms of
+5,000 ms; kylin PASS **883 passed / 22 skipped**, race subset refused by the
+kernel and named (`tsan-vma`), idle 15 MB / 0 ms; both +3 against #40's
+860 / 880, exactly the three new tests — logs
+`.gotmp/ci-remote/win-devops-20270101-010958.log` and
+`kylin-20270101-010959.log`; no scratch directory or lock left on either
+node; all commits pushed to origin/main.
 
 Session #40 (2027-01-01 00:40, the continuation of the same night after #39
 pushed) took the first two items of the frontend/accuracy pass: what the
