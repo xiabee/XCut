@@ -3789,11 +3789,14 @@ every leg (the fast gate included)
   crossfade with overlapping placement; transitions may now be freely
   mixed within one timeline — xfade joins blend, cut/fade joins join
   back-to-back in the same filtergraph).
-- Analysis proxies re-encode audio (AAC 96k), so proxy-based results
-  differ slightly from original-audio analysis; the cache key keeps the
-  two strictly separated. Proxy decision is width-based only — a
-  high-resolution low-fps source still benefits, a tiny-fps source
-  already decodes cheaply.
+- Analysis proxies are **video-only** since session #41: the audio analyzers
+  read the original asset through `analysis.Options.AudioPath` (session #40),
+  so the 96k AAC track the proxy used to carry had no consumer. Dropping it
+  removes the audio re-encode and the bytes (60 s 720p probe: 2,806,401 →
+  2,068,029 B, 1.706–1.772 → 1.509–1.549 s). The `UseProxy` cache-key bit
+  still keeps proxy-derived results from cross-serving original-input ones.
+  Proxy decision is width-based only — a high-resolution low-fps source still
+  benefits, a tiny-fps source already decodes cheaply.
 - Badminton on real footage — **now measured against derived ground truth**
   (session #14, docs/EVAL.md carries the recipe). The clip is a 10:03 men's
   singles in a **shared six-court hall**, which changes what the signals mean:

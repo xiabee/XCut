@@ -145,6 +145,16 @@ sections are tagged; anything above the newest one is unreleased.
   and the one a browser check would have had to catch by eye.
 
 ### Fixed
+- **The clip preview stays inside the clip and plays at its speed.** The
+  editor's per-clip preview element plays the source file, and nothing stopped
+  it at the clip's out point: after `source_end` it kept playing footage the
+  reel cuts away, while the strip's playhead ran past the block. `playClipAt`
+  also never set `playbackRate`, so a retimed clip (speed ≠ 1) previewed at
+  1× while the playhead mapped `currentTime * speed` and drifted. The
+  `timeupdate` listener now pauses the element at `source_end` and clamps the
+  playhead's mapped position, and `playClipAt` sets `playbackRate` to the
+  clip's speed clamped to the element's safe band; pinned by
+  `TestClipPreviewStopsAtItsOutPointAndKeepsItsSpeed`.
 - **Audio analyzers decode the original asset even when a video proxy is in
   use.** `pipeline.analysisInputBase` builds a low-resolution proxy
   (`libx264 crf 23` plus an **AAC 96 kbps** track) and handed that one file to
@@ -343,6 +353,29 @@ sections are tagged; anything above the newest one is unreleased.
   JSON output.
 
 ### Changed
+- **The embedded web UI is served with a content ETag, gzip and revalidation
+  headers.** `registerStatic` used to hand the embedded files straight to
+  `http.FileServer`, which for an embedded FS has no modtime and therefore no
+  validator: every reload re-downloaded all four assets (148,186 B raw) and
+  every byte crossed uncompressed. The handler now precomputes each asset once
+  at boot — content-hash ETag (`"…"` for identity, `"…-gzip"` for the
+  compressed representation), a `gzip.BestCompression` body for the text
+  assets, explicit content types, `Cache-Control: no-cache`,
+  `Vary: Accept-Encoding` and `X-Content-Type-Options: nosniff` — and answers
+  a matching `If-None-Match` with a bodiless 304 (weak validators and `*`
+  included). Measured over the four assets: 148,186 B → 45,900 B (−69.0%) on
+  a gzip request, 0 B body on a revalidation; `TestStaticAssetsCarryETagGzipAndRevalidation`
+  pins the round-trip, the per-representation validators, the 304, HEAD, the
+  `gzip;q=0` refusal and the 404s for unknown/traversal paths.
+- **Analysis proxies are video-only: the 96k AAC track is gone.** The audio
+  analyzers read the original asset since session #40
+  (`analysis.Options.AudioPath`), so the proxy's audio track had no consumer
+  and cost an AAC re-encode plus ~96 kbps of cached bytes per second of
+  source. `ProxyStore.Ensure` now encodes `-an`; measured on a 60 s 1280×720
+  source, the 640w@6fps proxy went 2,806,401 B → 2,068,029 B (−26.3%) and
+  1.706–1.772 s → 1.509–1.549 s of encode (one run set each, this host).
+  Existing proxies on disk stay valid (the cache key's `UseProxy` bit and the
+  analyzer versions are unchanged) and age out through the proxy budget.
 - **CI is a snapshot over key-only SSH on the nodes — the retired control
   plane's replacement (D22).** `scripts/ci-remote.sh <win-devops|kylin>
   [fast|full] [--test REGEX]` tars the working tree (tracked + untracked,
