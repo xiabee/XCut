@@ -6,6 +6,32 @@ sections are tagged; anything above the newest one is unreleased.
 ## [Unreleased] — after v0.1.9-alpha
 
 ### Added
+- **Job lists take `?limit=N`** on `GET /api/v1/jobs` and
+  `GET /api/v1/projects/<id>/jobs` (default 50, range 0–500; anything else is
+  a `400` validation error). The list is the N most recent finished jobs plus
+  every queued or running job — an active job is never cut off by a small
+  limit — ordered newest first (`ListJobsRecent`; the CLI's `xcut jobs` still
+  reads the whole table). Measured with 500 finished and 1 running job: one
+  poll of the list went from 244,470 bytes to 10,230 (`limit=20`, −95.8%),
+  and it no longer grows with the history. The Web UI polls with `limit=20`.
+- **The Web UI leaves the DOM alone when nothing changed** (idle rules, pinned
+  by `TestIdleUITouchesNothingWhenNothingChanged`): the job list re-renders
+  only when the displayed jobs' signature (id, type, status, rounded progress,
+  error) changes; the health line and the FFmpeg warning write their text only
+  when it differs; the asset grid rebuilds only when its signature (ids,
+  names, durations, status, thumb URLs) changes, and when it does rebuild it
+  releases the decoders it drops (`<video>` sources removed and `load()`ed)
+  and evicts the thumbnail cache down to its ceiling; the trim handle drag
+  coalesces to one timeline render per animation frame; a job reaching a
+  terminal state triggers exactly one asset refresh. The cost model is the
+  one `xcut serve` already promises for itself — nothing changes, nothing is
+  done.
+- **Polling pauses while the tab is hidden.** `schedulePoll` arms no timer
+  and the watch loop ticks no fetch while `document.hidden`; the 15 s health
+  refresh skips hidden tabs too; `visibilitychange` clears the timer on hide
+  and refreshes jobs and health on return. A background tab no longer holds a
+  request every 2.5 s — every 800 ms while a job runs — for a page nobody is
+  looking at.
 - **The child sandbox gains its filesystem rung on Linux — write containment
   through bwrap** (`resource.ffmpeg_sandbox`: `"fs"`, or `"net+fs"` to arm
   both; opt-in, default none, D21): the whole filesystem goes read-only, the
@@ -101,6 +127,46 @@ sections are tagged; anything above the newest one is unreleased.
   and the one a browser check would have had to catch by eye.
 
 ### Fixed
+- **The canvas export tests wait for the tap's child render, and every API
+  test drains live jobs before TempDir cleanup.** The one strike of the first
+  win-devops fast gate (855 passed / 12 skipped; green on the isolated retry,
+  recorded as load-flake) was `TestExportReusesCaptionsThatAlreadyFit`: an
+  export's succeeded row is not the end of its work — the tap queues a render
+  job that keeps encoding into the workspace — and the canvas tests awaited
+  only the export job, so Windows RemoveAll met the child render's files
+  ("The directory is not empty"). The four canvas tests now call
+  `awaitQuiet` (the export tests' existing discipline), and `testServer`
+  registers a cleanup that cancels every job the queue still runs and waits
+  for its row to go terminal, failing by name if one refuses — a forgotten
+  wait is stopped by the test that forgot it instead of by whichever gate is
+  slowest today.
+- **The bwrap filesystem rung mounts its workspace after `/tmp` — the order
+  bubblewrap 0.4.0 needs.** D21's `fs` half shipped with `--ro-bind / /`, then
+  the workspace bind, then `--tmpfs /tmp`. The container rig that measured it
+  runs bubblewrap 0.8.0, which sorts mounts by destination and hides the
+  order; Kylin V10 (D13's own target) ships 0.4.0, which applies mounts in
+  argv order — so there the fresh tmpfs landed on top of the workspace and
+  any workspace under `/tmp` vanished: the render leg answered "No such
+  file", the write leg refused, the cancel probe never came up (the first
+  fast gate on the Kylin box, 4 fs tests red). Now the tmpfs comes first and
+  the workspace bind lands over it, and `TestFsOnlyArgvIsWellFormed` pins the
+  order so neither bubblewrap can quietly swap it back. Two test defects
+  surfaced with it: the fake bwrap's refusal message is now double-quoted
+  (the single quotes were argv, not shell syntax, so the body never ran), and
+  the fs legs' fixtures live inside the workspace they bind — a sibling
+  `t.TempDir()` sits under the host `/tmp`, which the wrap masks.
+- **The installer's size ceiling holds mid-stream.** `countingWriter` wrote
+  every byte the source offered and let the post-download size gate reject
+  the file afterwards, so a source sending more than the pin could fill the
+  scratch disk before the hash check ever ran. It now stops writing at
+  `pin.Bytes` and fails the fetch at once (`download exceeded the pinned size
+  — refusing the artifact`, `resource_limit`); a synthetic source offering
+  twenty 1 MiB chunks against a 10 MiB pin is cut off after exactly ten, and
+  nothing is installed.
+- **The window-bounds file is written only when the bounds change.** Every
+  poll tick of the Windows serve window re-wrote the same JSON to disk; a
+  `boundsTracker` now remembers the last saved bounds and writes only on a
+  real change (`TestBoundsTrackerWritesOnlyOnChange`).
 - **Cancellation now reaches through the Linux sandbox wraps.** Killing the
   direct child — `exec.CommandContext`'s default, and `StreamStdout`'s overflow
   path explicitly — stopped at systemd-run or unshare and left the encoder
@@ -241,6 +307,31 @@ sections are tagged; anything above the newest one is unreleased.
   `/opt` on the arm64 node, the full suite runs there — 788 passed / 21 skipped where
   the same dispatch had been a loud product refusal of the distro ffprobe's corrupted
   JSON output.
+
+### Changed
+- **CI is a snapshot over key-only SSH on the nodes — the retired control
+  plane's replacement (D22).** `scripts/ci-remote.sh <win-devops|kylin>
+  [fast|full] [--test REGEX]` tars the working tree (tracked + untracked,
+  uncommitted edits included), pipes it over `ssh -o BatchMode=yes` into a
+  scratch directory beside a lock, runs the repository's own gate there
+  (`scripts/ci-node.ps1` / `ci-node.sh` → `ci-local.*` or `check.* full`),
+  streams the gate log back whole, and deletes the tree, the lock and the log
+  once the log has come back; if the runner never answers, the dispatcher
+  removes them itself. Nothing is resident on a node, and win-devops' Gitea
+  stays CI-only — it never holds a copy of the code. Gitleaks scans history
+  and working tree on the dispatching machine before the tree leaves it (a
+  snapshot carries no `.git`). The verdict is the gate's own verdict line
+  plus `REMOTE_RC=0`, never ssh's exit code. `AGENTS.md` rule 8 names the
+  runner; `check.sh`'s "the control plane scans commits" sentence is replaced
+  by what is true. First runs: kylin fast PASS (877 passed / 22 skipped, race
+  subset refused by the kernel and named, idle 12 MB / 0 ms) — which also
+  caught D21's bwrap mount-order defect on that host's bubblewrap 0.4.0 — and
+  win-devops fast PASS (855 passed / 12 skipped; FFmpeg 9.0.1 from the
+  product pin provisioned on the node), after four PowerShell-5.1-over-OpenSSH
+  defects were measured and fixed (CLIXML progress records, the lock's missing
+  parent directory, backslashes eaten from the remote command line, the FFmpeg
+  archive's versioned top directory). Named limits: no cargo on either node
+  and no gcc on win-devops, so the Rust leg and `-race` run on no node today.
 
 ### Added
 - **The one-tap export measures the reel its default style just built, and
