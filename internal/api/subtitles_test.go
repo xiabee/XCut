@@ -119,17 +119,29 @@ func TestSubtitlesFlow(t *testing.T) {
 		t.Fatalf("file before transcribe: %d, want 404", rec.Code)
 	}
 
-	// Trigger transcription; a duplicate trigger while the first is queued
+	// Trigger transcription; a duplicate trigger while the first is active
 	// must 409 (subtitles joined the exclusive job set — concurrent runs
-	// would pair one run's .srt with another's .ass).
+	// would pair one run's .srt with another's .ass). The sidecar is the
+	// test binary and answers in milliseconds, so the first job is held in
+	// its analyze call (blockingSidecar waits for a sentinel) until the
+	// duplicate has been refused: without that gate a fast machine finishes
+	// the transcription between the two requests, the second POST is a
+	// legitimate new transcribe (202), and the assertion measures scheduling
+	// luck instead of the exclusive-job rule (seen once on the Kylin node:
+	// "duplicate transcribe: 202 ... queued:true" at 0.20 s).
+	release := blockingSidecar(t, s)
 	rec, out = do(t, s, "POST", "/api/v1/projects/"+pid+"/subtitles", "")
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("transcribe trigger: %d %v", rec.Code, out)
 	}
 	jobID := out["job_id"].(string)
+	waitForJobState(t, s, jobID, "running", 60*time.Second)
 	recDup, outDup := do(t, s, "POST", "/api/v1/projects/"+pid+"/subtitles", "")
 	if recDup.Code != http.StatusConflict {
 		t.Fatalf("duplicate transcribe: %d %v (want 409)", recDup.Code, outDup)
+	}
+	if err := os.WriteFile(release, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	awaitJob(t, s, jobID)
 
