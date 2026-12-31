@@ -386,6 +386,18 @@ cargo test                                          # Rust 侧（crates/）
 测试用 FFmpeg `lavfi` 现场生成全部媒体 fixture——仓库里没有二进制
 fixture。缺少 FFmpeg 时集成测试自动跳过。
 
+完整门禁不在开发机上跑，在 CI 节点上跑（`AGENTS.md` 规则 8）：
+
+```sh
+scripts/ci-remote.sh kylin fast        # 验收门禁：工作树（含未提交改动）经仅密钥 SSH 送到节点，跑 scripts/ci-local.sh，日志回传后节点删掉这棵树
+scripts/ci-remote.sh win-devops fast   # Windows 腿：同一道门禁，同样的清理
+scripts/ci-remote.sh kylin --test RE   # 迭代中的定向腿：只跑 `go test ./... -run RE`；门禁仍是验收依据
+```
+
+节点上没有常驻的服务、监听或计划任务；win-devops 上的 Gitea 只做 CI，
+不存放代码。派发前脚本先在开发机上用 gitleaks 扫历史与工作树。完整日志在
+`.gotmp/ci-remote/<node>-<时间戳>.log`，永不截尾。
+
 架构、决策、安全模型、性能策略都在 [`docs/`](docs/)：
 
 | 文档 | 内容 |

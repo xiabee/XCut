@@ -64,8 +64,11 @@ fi
 
 # Secret scanning. This leg used to say nothing about secrets while still
 # printing "gate: PASS" — a reader could not tell that no scan had run.
-# gitleaks is optional here (the control plane scans commits before dispatch),
-# but its absence is now stated in the same breath as the verdict.
+# gitleaks is optional here because a node receives a snapshot without .git and
+# cannot scan history at all: scripts/ci-remote.sh scans history and working
+# tree on the dispatching machine before the tree leaves it. Its absence is
+# stated in the same breath as the verdict, so a hand run is never mistaken
+# for a scanned one.
 GK=""
 if command -v gitleaks >/dev/null 2>&1; then
     GK=gitleaks
@@ -74,7 +77,7 @@ elif [ -x ".tools/bin/gitleaks" ]; then
 elif [ -x ".tools/bin/gitleaks.exe" ]; then
     GK="$(pwd)/.tools/bin/gitleaks.exe"
 fi
-SECRET_STATUS="NOT RUN (gitleaks absent — commits are scanned by the control plane, this script does not)"
+SECRET_STATUS="NOT RUN (gitleaks absent — a scripts/ci-remote.sh dispatch scanned history and tree before this ran; a hand run has scanned nothing)"
 if [ -n "$GK" ]; then
     # See check.ps1: the .gotmp/ allowlist is only legitimate while nothing
     # under it is tracked, because gitleaks excuses tracked history too.

@@ -69,7 +69,10 @@ Living document. Near-term milestones are concrete; far-term is directional.
       it (788 passed / 21 skipped on the first dispatch; before the install the same run
       was a loud product refusal of the distro ffprobe's corrupted JSON). `-race` cannot
       start on that kernel; the gate names it — `race-subset(tsan-vma)` in the verdict's
-      not-run list — instead of dying red (2026-10-02).
+      not-run list — instead of dying red (2026-10-02). Since the control plane was
+      retired the dispatch is `scripts/ci-remote.sh kylin fast` (D22; first run
+      2026-12-31: 877 passed / 22 skipped, the same `race-subset(tsan-vma)` named —
+      and that run is what caught D21's mount-order defect on this box's bwrap 0.4.0).
 - [ ] FFmpeg component install off Windows: the pinned one-click installer is
       Windows-only, so a Kylin/ARM64 box needs a manual `XCUT_FFMPEG`/
       `XCUT_FFPROBE` — proven to work, unproven as product UX. Deciding this

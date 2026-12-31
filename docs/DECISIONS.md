@@ -157,7 +157,7 @@ completion, and checking turned out to be two separate findings.
    v0.1.6 releases were not started at all ("recent account payments have
    failed or your spending limit needs to be increased"), so Actions
    availability is intermittent, which is the standing reason it is not the
-   acceptance path (rule 8: the control plane's legs are).
+   acceptance path (rule 8: the nodes' gates are — `scripts/ci-remote.sh`, D22).
 
 Verified without spending quota: the exact step commands were run against a
 clean `git archive` snapshot on the Linux node — root-level cargo reproduces
@@ -669,3 +669,95 @@ Consequences, measured rather than assumed:
    true sentence about that host, not a broken render; the rung arrives there
    when bubblewrap does. The container rig now installs bubblewrap so the
    live legs measure the real kernel mechanism, not a stub.
+
+## D22: CI is a snapshot over SSH — nothing resident, nothing pushed, and the gate stays the repository's own
+
+Context: the control plane that used to dispatch gates (and with it the node
+agent) was retired at the end of 2026. Rule 8 still pointed at it, so the
+repository had no true sentence about how a gate runs. The constraints the
+owner set for the replacement: gates run on the nodes (win-devops and the
+Kylin box), not on the laptop; key-only SSH; the Gitea on win-devops is
+CI-only and must never hold a copy of the code; a new CI that does not lean
+on the retired one; resource-saving but efficient.
+
+Candidates:
+
+1. *A Gitea Actions runner on win-devops.* Rejected on the constraint alone:
+   a runner needs the code pushed to that Gitea, and a resident runner
+   service on the node — both are exactly what must not exist.
+2. *A resident agent on each node* (the retired design). A listener to keep
+   alive, to secure and to debug on every host; the retired system's cost
+   with none of its remaining owner. Rejected.
+3. *A snapshot over plain SSH* — chosen. Nothing is installed on a node that
+   a plain SSH session does not already provide; nothing stays after it.
+
+Decision: `scripts/ci-remote.sh <win-devops|kylin> [fast|full]` on the
+dispatching machine, `scripts/ci-node.ps1` / `scripts/ci-node.sh` inside the
+snapshot on the node. A run is three steps anyone can reproduce by hand:
+
+- *Snapshot.* `git ls-files -c -o --exclude-standard` — tracked plus
+  untracked, gitignore honoured — tarred and piped over `ssh -o BatchMode=yes`
+  into a scratch directory next to a lock file. Uncommitted edits ride along
+  on purpose: the gate must test what is about to be committed. The snapshot
+  carries no `.git`, so a node cannot scan history — which is why the
+  dispatcher runs gitleaks over history *and* working tree on the laptop
+  before the tree leaves it, and refuses to dispatch on a finding. `.gotmp/`
+  is allowlisted in `.gitleaks.toml`, so the dispatcher refuses if anything
+  under it is tracked (the same guard `check.*` apply).
+- *The gate.* The node runs the repository's own gate — `scripts/ci-local.*`
+  (fast) or `scripts/check.* full` — under `CI=1 XNIGHTOPS_CI=1`; there is no
+  second definition of "passing". `--test REGEX` runs only
+  `go test ./... -run REGEX` for a targeted leg while iterating, and the
+  help text says what that means: the full gate stays the verdict. The gate
+  log is written to a temp file, streamed back verbatim, then `REMOTE_RC=<n>`.
+- *The verdict.* The dispatcher decides on the gate's own verdict line
+  (`== gate (fast|full): PASS`) *and* `REMOTE_RC=0` — never on ssh's exit
+  code, which says whether a pipe survived. The log is kept whole under
+  `.gotmp/ci-remote/<node>-<timestamp>.log`, never tail-ed away. Then the
+  node runner deletes the scratch tree, the lock and the log; if the runner
+  never answered at all, the dispatcher removes them itself — a node must
+  not keep the code because a launch failed. A concurrent run on the same
+  node is refused through the lock (a lock older than two hours is taken
+  over).
+
+What a node keeps between runs: Go's caches, and on win-devops one tools
+directory (`D:\ci-tools`): gitleaks (a hard requirement of `check.ps1`,
+which refuses to call an unscanned tree clean) and the Go analyzers, copied
+from the laptop checkout's `.tools/bin` only when missing or a different
+size; FFmpeg downloaded *on the node* from the one pin in
+`internal/setup/setup.go` (URL, size, SHA256 — bumping the pin in the
+product moves CI with it), extracted by file name at any depth, the way the
+product's own installer finds the tools.
+
+Measurements (2026-12-31 → 2027-01-01, first runs):
+
+1. *Kylin fast gate: PASS* — 877 tests passed, 22 skipped (named by the
+   gate), race subset refused by the kernel (TSan: unsupported VMA range),
+   idle check 12 MB RSS / 0 ms of 5000 ms. The same run caught what the
+   container rig could not: that box's bubblewrap is 0.4.0, which applies
+   mounts in argv order, and D21's `fs` half lost its workspace there (fixed
+   under D21's own paragraph). That is the argument for running the gate on
+   the target host, not only in the rig.
+2. *Windows PowerShell 5.1 over OpenSSH* cost four measured defects before a
+   run got past its launch, each now a comment at the line that fixed it: a
+   progress record becomes a `#< CLIXML` block when stderr is a pipe
+   (`$ProgressPreference` first in every encoded command); `New-Item
+   -ItemType File` makes no parent directory (the lock's parent is created
+   first); a bare `D:\ci\...` on the remote command line reaches the inner
+   powershell with its backslashes gone (every path travels inside an
+   `-EncodedCommand`); and the pinned FFmpeg archive wraps `bin\` in a
+   versioned top directory, which a fixed `bin\ffmpeg.exe` pattern never
+   finds (entries are matched by leaf name).
+3. *What the nodes do not have, named rather than worked around:* no cargo
+   on either node, so the Rust leg (`full` mode) runs nowhere today; no gcc
+   on win-devops, so `-race` is a Kylin-only leg — and the Kylin kernel
+   refuses TSan, so the race detector currently runs on no node. Both are
+   provisioning decisions for the owner, not a night's installs.
+
+Consequences: rule 8 now names the runner; `check.sh`'s "commits are scanned
+by the control plane" wording is replaced by what is true (a dispatch scanned
+them; a hand run scanned nothing). A hand run of `scripts/check.*` on the
+laptop remains possible and remains a self-run channel — label it so, never
+as a gate result. A gate record is a log file on the laptop, not a signed
+acceptance row in a database: if an acceptance ledger is wanted again, it is
+a separate decision.

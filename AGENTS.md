@@ -34,16 +34,23 @@ Then skim `docs/DECISIONS.md` (why the architecture looks like this) and
 7. **No visible windows from tests or smoke steps.** Console children inherit the
    parent console; anything that needs a real window or a browser hides or skips
    under `CI` / `XNIGHTOPS_CI`.
-8. **CI goes through the control plane**: `xnightops ci run XCut` locally and
-   `--node win-devops` for remote acceptance (the laptop stays on the fast
-   gate). Running `scripts/check.ps1` directly bypasses the secret gate, the
-   silent scan and the commit-level acceptance record — if it is used at all,
-   label its result as a self-run channel, never as the control plane's.
+8. **CI runs on the nodes, through `scripts/ci-remote.sh`.** It tars the
+   working tree (uncommitted edits included — the gate tests what is about to
+   be committed), pipes it over key-only SSH into a scratch directory, runs
+   the repository's own gate there and deletes the tree when the log has come
+   back: nothing resident on the node, nothing pushed anywhere, and the
+   win-devops Gitea stays CI-only — it never holds a copy of the code.
+   `scripts/ci-remote.sh kylin fast` is the acceptance gate, `win-devops` the
+   Windows leg, `--test REGEX` a targeted leg while iterating (the full gate
+   stays the verdict). The dispatcher scans history with gitleaks before the
+   tree leaves the laptop; a hand run of `scripts/check.*` scans nothing and
+   is a self-run channel — label it as such, never as a gate result.
 
 ## Commands
 
 ```sh
-# CI entry (rule 8): xnightops ci run XCut  |  --node win-devops for acceptance
+# CI entry (rule 8): scripts/ci-remote.sh kylin fast      |  win-devops = the Windows leg
+#                    scripts/ci-remote.sh kylin --test RE  (targeted leg; the gate stays the verdict)
 go build ./... && go vet ./... && go test ./...     # Go (CI runs with -race)
 cd crates/xcut-worker-media && cargo clippy --all-targets -- -D warnings \
   && cargo fmt --check && cargo test                # Rust
