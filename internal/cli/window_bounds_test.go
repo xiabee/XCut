@@ -94,3 +94,50 @@ func TestWindowBoundsRoundTripAndRecovery(t *testing.T) {
 		t.Fatalf("the saved file is not valid JSON: %v", err)
 	}
 }
+
+// The tracker sits under the Windows 2 s poll: an untouched window must cost
+// nothing, a moved one exactly one write, and the stop-time poll after an
+// already-recorded change nothing again.
+func TestBoundsTrackerWritesOnlyOnChange(t *testing.T) {
+	tr := newBoundsTracker(filepath.Join(t.TempDir(), "client-window.json"))
+	writes := 0
+	var last windowBounds
+	tr.save = func(b windowBounds) error {
+		writes++
+		last = b
+		return nil
+	}
+	first := windowBounds{X: 10, Y: 20, W: 1500, H: 940}
+
+	// The first observation is always written — that is the "save on start".
+	tr.observe(first, true)
+	if writes != 1 || last != first {
+		t.Fatalf("first observation: %d writes, last %+v", writes, last)
+	}
+	// Nine more polls of an untouched window: no writes.
+	for i := 0; i < 9; i++ {
+		tr.observe(first, true)
+	}
+	if writes != 1 {
+		t.Fatalf("an unchanged placement was written %d times, want 1 in total", writes)
+	}
+	// An unreadable window (ok=false) is skipped, never written as zeros.
+	tr.observe(windowBounds{}, false)
+	if writes != 1 {
+		t.Fatalf("an unreadable placement was written: %d writes", writes)
+	}
+	// A move writes once; repeating it does not.
+	moved := windowBounds{X: 40, Y: 20, W: 1500, H: 940}
+	tr.observe(moved, true)
+	tr.observe(moved, true)
+	if writes != 2 || last != moved {
+		t.Fatalf("after a move: %d writes, last %+v", writes, last)
+	}
+
+	// A failed save is not recorded as done, so the next poll retries it.
+	tr.save = func(windowBounds) error { return os.ErrPermission }
+	tr.observe(first, true)
+	if tr.hasSaved && tr.saved == first {
+		t.Fatal("a failed save was recorded as written")
+	}
+}

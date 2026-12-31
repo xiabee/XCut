@@ -87,6 +87,32 @@ func loadWindowBounds(path string) windowBounds {
 	return b
 }
 
+// boundsTracker turns a stream of observed placements into the saves that
+// are worth a disk write: the first one, then only changes. The Windows
+// tracker polls the window every 2 s (see trackWindowBounds); a window left
+// alone must not mean a file rewritten every 2 s for as long as the client
+// is open. A failed save is not recorded, so the next observation retries.
+type boundsTracker struct {
+	save     func(windowBounds) error
+	saved    windowBounds
+	hasSaved bool
+}
+
+func newBoundsTracker(path string) *boundsTracker {
+	return &boundsTracker{save: func(b windowBounds) error { return saveWindowBounds(path, b) }}
+}
+
+// observe records the placement when it differs from what was last written.
+func (t *boundsTracker) observe(b windowBounds, ok bool) {
+	if !ok || (t.hasSaved && b == t.saved) {
+		return
+	}
+	if err := t.save(b); err != nil {
+		return
+	}
+	t.saved, t.hasSaved = b, true
+}
+
 // saveWindowBounds persists the placement atomically; best-effort, since a
 // read-only workspace costs the user their window position, not their data.
 func saveWindowBounds(path string, b windowBounds) error {

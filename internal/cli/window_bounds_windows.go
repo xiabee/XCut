@@ -64,24 +64,25 @@ func restoreWindowBounds(hwnd uintptr, path string) {
 // trackWindowBounds keeps the saved placement current while the client
 // window lives. A 2 s ticker is cheaper and far simpler than subclassing the
 // window procedure for WM_MOVE/WM_SIZE — the file is 40 bytes — and the save
-// is atomic, so a kill shot mid-write cannot tear it.
+// is atomic, so a kill shot mid-write cannot tear it. The poll is a syscall;
+// only a placement that actually changed costs a write (boundsTracker).
 func trackWindowBounds(hwnd uintptr, path string, stop <-chan struct{}) {
-	save := func() {
-		if b, ok := getWindowBounds(hwnd); ok {
-			_ = saveWindowBounds(path, b)
-		}
+	tr := newBoundsTracker(path)
+	poll := func() {
+		b, ok := getWindowBounds(hwnd)
+		tr.observe(b, ok)
 	}
-	save()
+	poll()
 	go func() {
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
 		for {
 			select {
 			case <-stop:
-				save()
+				poll()
 				return
 			case <-t.C:
-				save()
+				poll()
 			}
 		}
 	}()
