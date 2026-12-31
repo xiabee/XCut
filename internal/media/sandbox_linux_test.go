@@ -724,17 +724,14 @@ func TestCancelReachesThroughTheChain(t *testing.T) {
 	runCancelProbe(t)
 }
 
-// TestNetnsRenderMatchesTheBareRender measures the sentence D20 wrote but never
-// measured: "local-file workflows never touch the network, so arming costs an
-// honest workflow nothing." The same fixture is encoded twice — once bare (a
-// direct exec, the control-bypass rule) and once through the armed namespace
-// wrap — and the assertion is byte equality: a wrap that cost the encoder
-// anything (threads, code paths, output handling) would show in the bytes.
-// testmedia's own fixtures stand on the same determinism.
-func TestNetnsRenderMatchesTheBareRender(t *testing.T) {
-	withCapForTest(t, 0)
-	withPolicyForTest(t, SandboxPolicy{NetIsolation: true})
-	requireNetArmed(t)
+// runRenderParityLeg is the shared body of the two parity tests: the same
+// fixture encoded twice — once bare (a direct exec, the control-bypass rule)
+// and once through whatever wrap the caller armed — and the assertion is byte
+// equality: a wrap that cost the encoder anything (threads, code paths, output
+// handling) would show in the bytes. testmedia's own fixtures stand on the
+// same determinism.
+func runRenderParityLeg(t *testing.T) {
+	t.Helper()
 	if !testmedia.HasFFmpeg() {
 		t.Skip("no ffmpeg to render with")
 	}
@@ -758,7 +755,7 @@ func TestNetnsRenderMatchesTheBareRender(t *testing.T) {
 	defer cancel()
 
 	// The control is deliberately a bare exec: Run here would wrap the control
-	// in the same namespace and the comparison would measure the wrap against
+	// in the same sandbox and the comparison would measure the wrap against
 	// itself (the control-leg lesson, applied to the render).
 	if out, err := exec.CommandContext(ctx, ffmpeg, encode(outBare)...).CombinedOutput(); err != nil {
 		t.Fatalf("the bare control encode failed — the comparison measures nothing: %v (%s)", err, out)
@@ -783,7 +780,294 @@ func TestNetnsRenderMatchesTheBareRender(t *testing.T) {
 	want, wantLen := hash(outBare)
 	got, gotLen := hash(outWrapped)
 	if got != want {
-		t.Errorf("the wrapped render's bytes differ from the bare render's (sha %s vs %s, %d vs %d bytes) — arming the namespace cost the encode something",
+		t.Errorf("the wrapped render's bytes differ from the bare render's (sha %s vs %s, %d vs %d bytes) — arming the sandbox cost the encode something",
 			want, got, wantLen, gotLen)
+	}
+}
+
+// TestNetnsRenderMatchesTheBareRender measures the sentence D20 wrote but never
+// measured: "local-file workflows never touch the network, so arming costs an
+// honest workflow nothing."
+func TestNetnsRenderMatchesTheBareRender(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{NetIsolation: true})
+	requireNetArmed(t)
+	runRenderParityLeg(t)
+}
+
+// TestFsRenderMatchesTheBareRender is the same parity claim for the fs rung:
+// a read-only root with the workspace writable must not change the reel's
+// bytes — ffmpeg reads the fixture by path, scratches in the fresh /tmp, and
+// writes the output into the workspace.
+func TestFsRenderMatchesTheBareRender(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	requireFsArmed(t)
+	runRenderParityLeg(t)
+}
+
+// requireFsArmed skips when the filesystem half cannot arm here — bwrap
+// missing, the kernel refusing the user namespace. Callers arm the policy
+// first; the skip names the posture, like its two sister halves.
+func requireFsArmed(t *testing.T) {
+	t.Helper()
+	resetSandbox()
+	if !SandboxArmed() {
+		t.Skipf("no filesystem wrap on this host (%s)", SandboxPosture())
+	}
+	if !strings.Contains(SandboxPosture(), "read-only view") {
+		t.Fatalf("posture does not name the fs half: %s", SandboxPosture())
+	}
+}
+
+// TestFsOnlyPolicyWrapsThroughBwrap is the fs half's basic live claim: with
+// only the bind policy armed, children go through bwrap, stdout stays exactly
+// the child's, and exit statuses still travel — the three properties every
+// wrapper in this package is held to (the D13 lesson for the first, the
+// wrapper-honesty rule for the rest).
+func TestFsOnlyPolicyWrapsThroughBwrap(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	requireFsArmed(t)
+	echo, err := exec.LookPath("echo")
+	if err != nil {
+		t.Skip("no echo to run")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	stdout, stderr, err := Run(ctx, echo, "hello-fswrap")
+	if err != nil {
+		t.Fatalf("wrapped run failed: %v (stderr %q)", err, stderr)
+	}
+	if got := strings.TrimSpace(string(stdout)); got != "hello-fswrap" {
+		t.Errorf("child stdout = %q, want exactly the payload — the bind wrap must not write there", got)
+	}
+	if falseBin, err := exec.LookPath("false"); err == nil {
+		if _, _, err := Run(ctx, falseBin); err == nil {
+			t.Error("a bind-wrapped child that exited 1 came back without an error")
+		}
+	}
+}
+
+// TestFsChildWritesWorkspaceAndNotTheRoot is the boundary the rung exists
+// for, asserted at the kernel: the workspace takes writes, the read-only view
+// refuses them. The refusal has to be a write failure (EROFS-shaped), not a
+// vanished path — the root is bound read-only, not unmounted.
+func TestFsChildWritesWorkspaceAndNotTheRoot(t *testing.T) {
+	ws := t.TempDir()
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: ws})
+	requireFsArmed(t)
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3 to write with")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	inWS := filepath.Join(ws, "child-wrote.txt")
+	if _, _, err := Run(ctx, py, "-c", "open('"+inWS+"', 'w').write('ok')"); err != nil {
+		t.Fatalf("the child could not write the workspace it was promised: %v", err)
+	}
+	if _, err := os.Stat(inWS); err != nil {
+		t.Fatalf("the workspace write never landed on the host: %v", err)
+	}
+	_, stderr, err := Run(ctx, py, "-c", "open('/usr/share/xcut-fs-probe', 'w').write('no')")
+	if err == nil {
+		t.Fatalf("the child wrote into the read-only view — the boundary does not hold (stderr %q)", stderr)
+	}
+}
+
+// TestFsChildReadsOutsideTheWorkspace pins the honesty half of the posture:
+// the child still reads what the user reads — media is imported by reference,
+// and a rung that pretended otherwise would break every real workflow while
+// claiming confinement. This leg is the sentence's witness: reading outside
+// the workspace works, and the posture does not say otherwise.
+func TestFsChildReadsOutsideTheWorkspace(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	requireFsArmed(t)
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3 to read with")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stdout, stderr, err := Run(ctx, py, "-c", "print(len(open('/etc/os-release').read()) > 0)")
+	if err != nil {
+		t.Fatalf("the child could not read outside the workspace: %v (stderr %q)", err, stderr)
+	}
+	if got := strings.TrimSpace(string(stdout)); got != "True" {
+		t.Errorf("child read /etc/os-release = %q, want True", got)
+	}
+}
+
+// TestFsTmpIsFresh pins the fresh-/tmp claim: a file the host left in its own
+// /tmp must not appear in the child's (a tmpfs was mounted over it), and the
+// child's own /tmp writes still work.
+func TestFsTmpIsFresh(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	requireFsArmed(t)
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3 to probe /tmp with")
+	}
+	marker := filepath.Join("/tmp", "xcut-fs-tmp-marker-"+strconv.Itoa(os.Getpid()))
+	if err := os.WriteFile(marker, []byte("host"), 0o644); err != nil {
+		t.Fatalf("cannot seed the host /tmp marker: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(marker) })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stdout, stderr, err := Run(ctx, py, "-c",
+		"import os\nopen('/tmp/child-wrote','w').write('x')\nprint('xcut-fs-tmp-marker' in os.listdir('/tmp'), os.path.exists('/tmp/child-wrote'))")
+	if err != nil {
+		t.Fatalf("the /tmp probe failed: %v (stderr %q)", err, stderr)
+	}
+	if got := strings.TrimSpace(string(stdout)); got != "False True" {
+		t.Errorf("child /tmp = %q, want \"False True\" — the marker must be masked and the write must land", got)
+	}
+}
+
+// TestCancelReachesThroughTheFsWrap is the cancellation claim for the third
+// wrap: bwrap builds no PID namespace of its own, so the group kill is
+// expected to reach the child directly — expected, and therefore measured,
+// because that is exactly the shape of assumption the network half broke
+// (its --pid shields the child; this rung has no such shield, and the leg is
+// what keeps that difference true if either wrap changes).
+func TestCancelReachesThroughTheFsWrap(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: t.TempDir()})
+	requireFsArmed(t)
+	runCancelProbe(t)
+}
+
+// TestNetFsChain pins the combined spelling end to end: net+fs arms both
+// halves — the loopback boundary of the network half AND the write boundary
+// of the fs half hold in the same child, and stdout stays pure through both
+// wraps.
+func TestNetFsChain(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{
+		NetIsolation: true,
+		FSIsolation:  true,
+		Workspace:    t.TempDir(),
+	})
+	requireNetArmed(t)
+	requireFsArmed(t)
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3 to probe with")
+	}
+	// One child answers both boundary questions: can it write outside the
+	// workspace, and can it connect over loopback? Both answers must be no.
+	probe := "import os, socket\n" +
+		"try:\n" +
+		"    open('/usr/share/xcut-netfs-probe', 'w').write('no')\n" +
+		"    ro = 'writable'\n" +
+		"except OSError:\n" +
+		"    ro = 'read-only'\n" +
+		"s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
+		"try:\n" +
+		"    s.bind(('127.0.0.1', 0)); s.listen(1)\n" +
+		"    c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n" +
+		"    c.connect(s.getsockname())\n" +
+		"    net = 'connected'\n" +
+		"except OSError:\n" +
+		"    net = 'dead'\n" +
+		"print(ro, net)\n"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stdout, stderr, err := Run(ctx, py, "-c", probe)
+	if err != nil {
+		t.Fatalf("the chain probe failed: %v (stderr %q)", err, stderr)
+	}
+	if got := strings.TrimSpace(string(stdout)); got != "read-only dead" {
+		t.Errorf("chained child answered %q, want \"read-only dead\" — one of the two boundaries does not hold", got)
+	}
+}
+
+// TestBwrapRefusalLeavesNetArmed is the independence claim for the third rung,
+// the same shape TestUnshareRefusalLeavesMemoryHalfArmed pins for the second:
+// bwrap present but refusing (the stub) must step the fs half aside, quote the
+// refusal in the posture, and leave the network half armed and in the argv.
+func TestBwrapRefusalLeavesNetArmed(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{
+		NetIsolation: true,
+		FSIsolation:  true,
+		Workspace:    t.TempDir(),
+	})
+	dir := fakeTool(t, "bwrap", "echo 'bwrap: Can't find create namespace' >&2; exit 1")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	resetSandbox()
+
+	if !SandboxArmed() {
+		t.Fatalf("a refused fs half took the network half down (%s)", SandboxPosture())
+	}
+	gotBin, gotArgs := wrapChild("/bin/true")
+	if filepath.Base(gotBin) != "unshare" {
+		t.Fatalf("wrapped binary = %s, want unshare — the refused half must not wrap", gotBin)
+	}
+	if strings.Contains(strings.Join(gotArgs, "\x00"), "bwrap") {
+		t.Errorf("the refused fs half still sits in the argv: %v", gotArgs)
+	}
+	p := SandboxPosture()
+	if !strings.Contains(p, "network namespace") || !strings.Contains(p, "Can't find create namespace") {
+		t.Errorf("posture = %q, want the armed network half and the refused fs half both named", p)
+	}
+}
+
+// TestFsArmedWithoutWorkspaceRefuses is the guard against a guessed bind: a
+// policy that asks for fs isolation without an absolute workspace root must
+// refuse the half (naming why) rather than bind something convenient — a
+// boundary pointing at the wrong directory is the armed-is-not-enforced
+// fiction wearing a different hat.
+func TestFsArmedWithoutWorkspaceRefuses(t *testing.T) {
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: "relative/path"})
+	resetSandbox()
+
+	if SandboxArmed() {
+		t.Fatal("a relative workspace armed the fs half")
+	}
+	if p := SandboxPosture(); !strings.Contains(p, "not an absolute path") {
+		t.Errorf("posture = %q, want the relative workspace named as the reason", p)
+	}
+}
+
+// TestFsOnlyArgvIsWellFormed pins the bind argv's shape: the workspace appears
+// exactly where the recipe puts it, the child sits after the final "--", and
+// the ro-root/fresh-tmp pair is present — the probe and the posture can both
+// pass while the mount order is assembled wrong.
+func TestFsOnlyArgvIsWellFormed(t *testing.T) {
+	ws := t.TempDir()
+	withCapForTest(t, 0)
+	withPolicyForTest(t, SandboxPolicy{FSIsolation: true, Workspace: ws})
+	requireFsArmed(t)
+
+	gotBin, gotArgs := wrapChild("/usr/bin/ffmpeg", "-hide_banner", "-i", "in.mp4")
+	if filepath.Base(gotBin) != "bwrap" {
+		t.Fatalf("wrapped binary = %s, want bwrap", gotBin)
+	}
+	joined := strings.Join(gotArgs, "\x00")
+	for _, want := range []string{"--unshare-user", "--ro-bind", "--tmpfs", "/tmp", ws} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv is missing %q: %v", want, gotArgs)
+		}
+	}
+	dash := -1
+	for i, a := range gotArgs {
+		if a == "--" {
+			dash = i
+		}
+	}
+	if dash < 0 || dash+1 >= len(gotArgs) || gotArgs[dash+1] != "/usr/bin/ffmpeg" {
+		t.Fatalf("the child does not follow \"--\": %v", gotArgs)
+	}
+	if got := strings.Join(gotArgs[dash+2:], " "); got != "-hide_banner -i in.mp4" {
+		t.Errorf("the child's own argv was altered: %q", got)
 	}
 }

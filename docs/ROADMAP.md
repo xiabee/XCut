@@ -578,19 +578,33 @@ web UI stays the same asset tree served to browsers).
       scope-outside-namespace when both arm. Live legs run wherever unshare
       and python3 exist, plus `scripts/sandbox-docker.sh` (systemd as PID 1
       in a throwaway container) so a Windows host measures Linux kernels.
-- [ ] Sandbox options for FFmpeg, container rung — filesystem half: an
-      FFmpeg that reaches for *files* still sees everything `xcut` itself
-      can (reads the home directory, not just the media). The carrier is
-      the open question, recorded in D20: `systemd-run --scope` cannot
-      carry `ProtectSystem`/`RestrictAddressFamilies` (the manager applies
-      namespace properties only to children it forks itself, and the scope
-      child is forked client-side — the readback would echo properties the
-      child never ran under); the service channel (manager-forked, `--pipe`
-      + exit-status propagation) is version-sensitive and unmeasured. A
-      bwrap-class mount choreography (tmpfs root, bind the workspace in
-      read-write) is the other known shape; both need the same treatment
-      D18/D20 gave their halves: measure the carrier on every kernel class
-      this project targets before the posture may claim it.
+- [x] Sandbox options for FFmpeg, container rung — filesystem half, write
+      containment (D21, 2026-10-18): `resource.ffmpeg_sandbox: "fs"` (or
+      `"net+fs"` with the network half; opt-in, default none, unknown values
+      refused) wraps every Linux child in bwrap — the whole filesystem
+      read-only, the workspace bound back read-write on top of it, a fresh
+      /tmp for scratch, a device and proc tree, inside an unprivileged user
+      namespace. The boundary is the kernel's mount table (probe-is-enforcement
+      like the net half): measured — /usr is read-only to the child, the
+      workspace takes its writes, the host's /tmp is masked, a refusing bwrap
+      steps the half aside and quotes the refusal while net and the cap stay
+      armed, renders through the wrap are byte-identical, and cancellation
+      reaches the child (bwrap builds no PID namespace, so the group kill
+      arrives; the leg keeps that true if either wrap changes). Alone it is
+      write containment; with `net` it is the practical closure — read what
+      the user reads, write nothing but the workspace, open no socket.
+- [ ] Sandbox options for FFmpeg, container rung — read confinement: the
+      other half of the original ask ("an FFmpeg that reaches for *files*
+      still sees everything `xcut` itself can (reads the home directory, not
+      just the media)"). Closed as a design problem, not a flag, by D21's
+      measurement of the product shape: imports are by reference ("the file
+      may live anywhere on disk"), so confining reads means either per-call
+      binds of each media path declared by the media entry points (invasive,
+      precise; relative-path and symlink traps of its own) or a workspace-copy
+      import mode (changes what "import" means and where the user's bytes
+      live). Both are owner-visible decisions; neither is a night. The
+      write-containment rung above ships the half that needed no such
+      decision, with a posture that never claims the stronger boundary.
 
 ## Notched, with the reason
 

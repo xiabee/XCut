@@ -143,10 +143,15 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	// Must land before the first exec: the job object reads the cap once,
 	// when the kernel handle is created.
 	media.SetProcessMemoryLimitMB(cfg.Resource.FFmpegMaxMemoryMB)
-	// Same deadline, second knob (D20): the Linux namespace wrap resolves once
-	// per (cap, policy) pair, before the first child can start.
+	// Same deadline, second knob (D20/D21): the Linux wrap resolves once per
+	// (cap, policy) pair, before the first child can start. The workspace root
+	// rides along for the fs half: it is the one directory the bind-mount rung
+	// leaves writable, and a relative value would have the half refuse rather
+	// than bind a guess.
 	media.SetSandboxPolicy(media.SandboxPolicy{
-		NetIsolation: cfg.Resource.FFmpegSandbox == "net",
+		NetIsolation: cfg.Resource.FFmpegSandbox == "net" || cfg.Resource.FFmpegSandbox == "net+fs",
+		FSIsolation:  cfg.Resource.FFmpegSandbox == "fs" || cfg.Resource.FFmpegSandbox == "net+fs",
+		Workspace:    workspaceRoot(cfg.Workspace),
 	})
 
 	a := &App{
@@ -383,6 +388,26 @@ func (a *App) OpenDB() (*storage.DB, error) {
 func newLogger(w io.Writer, level slog.Level) *slog.Logger {
 	h := slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
 	return slog.New(h)
+}
+
+// workspaceRoot absolutizes the configured workspace for the sandbox policy:
+// the fs half (D21) binds this exact directory read-write, and a relative or
+// tilde value would have it refuse rather than bind a guess. Resolve has
+// already filled the empty case with ~/.xcut; this handles a user-configured
+// relative or tilde path the same way every other consumer eventually sees it.
+func workspaceRoot(ws string) string {
+	ws = strings.TrimSpace(ws)
+	if ws == "" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && (ws == "~" || strings.HasPrefix(ws, "~/")) {
+		ws = filepath.Join(home, strings.TrimPrefix(ws, "~"))
+	}
+	abs, err := filepath.Abs(ws)
+	if err != nil {
+		return ws
+	}
+	return abs
 }
 
 func usage(w io.Writer) {

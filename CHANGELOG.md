@@ -6,6 +6,24 @@ sections are tagged; anything above the newest one is unreleased.
 ## [Unreleased] — after v0.1.9-alpha
 
 ### Added
+- **The child sandbox gains its filesystem rung on Linux — write containment
+  through bwrap** (`resource.ffmpeg_sandbox`: `"fs"`, or `"net+fs"` to arm
+  both; opt-in, default none, D21): the whole filesystem goes read-only, the
+  workspace is bound back read-write on top of it, `/tmp` is a fresh tmpfs,
+  and a device and proc tree ride along inside an unprivileged user namespace.
+  A decoder exploit can no longer modify anything outside the workspace, and
+  with `net+fs` the practical closure lands — read what the user reads, write
+  nothing but the workspace, open no socket. The posture says the honest weak
+  sentence ("the child still reads what the user reads, media included"),
+  because imports are by reference and read confinement is a design decision
+  the ROADMAP now records as open, not a flag. The boundary is the kernel's
+  mount table (a passing probe is enforcement), bwrap missing or refusing
+  steps the half aside and quotes the refusal while the network half and the
+  cap stay armed, renders through the wrap are byte-identical, and
+  cancellation reaches the child (no PID namespace, so the group kill arrives
+  — measured, because that is exactly the shape of assumption the network
+  half broke). The container rig installs bubblewrap so the live legs measure
+  the real mechanism.
 - **The child sandbox gains its network rung on Linux** (`resource.ffmpeg_sandbox:
   "net"`, opt-in, D20): every ffmpeg/ffprobe child then runs inside a fresh network
   namespace — no interfaces at all, so nothing in the child can open a socket, and a

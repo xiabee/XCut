@@ -134,10 +134,28 @@ func TestResolveFFmpegSandbox(t *testing.T) {
 		t.Fatalf("sandbox = %q, want case-folded \"net\"", cfg.Resource.FFmpegSandbox)
 	}
 
+	// The fs rung (D21): both the standalone half and the combined spelling
+	// resolve, case-folded like net.
+	for _, want := range []string{"fs", "net+fs"} {
+		cfg.Resource.FFmpegSandbox = strings.ToUpper(want)
+		if err := Resolve(cfg); err != nil {
+			t.Fatalf("Resolve(%q): %v", want, err)
+		}
+		if cfg.Resource.FFmpegSandbox != want {
+			t.Fatalf("sandbox = %q, want case-folded %q", cfg.Resource.FFmpegSandbox, want)
+		}
+	}
+
 	cfg.Resource.FFmpegSandbox = " namespace "
 	err := Resolve(cfg)
 	if err == nil || !strings.Contains(err.Error(), "resource.ffmpeg_sandbox") {
 		t.Fatalf("got %v, want resource.ffmpeg_sandbox validation error", err)
+	}
+	// The error names the whole legal set: a config writer triaging a typo
+	// should not have to open the source to learn what "fs+net" should have
+	// been.
+	if !strings.Contains(err.Error(), "net+fs") {
+		t.Fatalf("validation error %v does not name the combined spelling", err)
 	}
 }
 

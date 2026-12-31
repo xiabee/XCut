@@ -590,3 +590,82 @@ close, but nothing here registers a parent-death relay — group and descendant
 kills are cancel-path code. A scope-armed tree stays memory-capped while
 orphaned; a netns-only tree is bounded by nothing. Open until a carrier for
 parent-death survives its own probe discipline.
+
+## D21: the filesystem half lands as write containment through bwrap — and records why read confinement is not tonight's claim
+
+Context: D20 left the filesystem half open with its carrier question named.
+The candidates were the systemd *service* channel (namespace properties apply
+to manager-forked children, but `--pipe` plus exit-status propagation is a
+version-sensitive surface) and a bwrap-class mount choreography. Both were to
+get D18/D20's treatment: measure the carrier before the posture may claim it.
+
+Measurements (2026-10-18, night #38, the privileged container rig):
+
+1. *bwrap works here, privileged and not.* bubblewrap 0.8.0 (bookworm) builds
+   the restrictive mount table as container root and — the shape that matters
+   on a server — as an unprivileged user through its own user namespace. The
+   masking recipe was probed directly: a tmpfs mounted over a secret path
+   makes the secret vanish (`No such file or directory`, not a permission
+   error), and a file the host left in `/tmp` does not exist for the child.
+   The boundary is the kernel's mount table: a passing probe is enforcement,
+   the same epistemology as the network half.
+2. *The product constraint that shapes everything*: imports are by reference.
+   `ImportAsset` probes the file where it lies — "the file may live anywhere
+   on disk" is the documented contract — so an FFmpeg child legitimately reads
+   user-chosen paths outside the workspace. Read confinement would need
+   either per-call binds of each media path (a plumbing change through every
+   media entry point, with symlink and relative-path traps of its own) or
+   guessing paths out of argv (a heuristic — and a heuristic is how a security
+   boundary becomes fiction). Neither is claimed tonight.
+3. *What ships is the boundary that survives those facts*: `--ro-bind / /`
+   (the whole filesystem read-only), `--bind <workspace> <workspace>` (the
+   one directory a render may change, back on top of the ro view), `--tmpfs
+   /tmp` (fresh scratch), a device and proc tree, all inside `--unshare-user`.
+   Alone it is write containment; with `net` it is the practical closure —
+   the child reads what the user reads, cannot write anything but the
+   workspace, and cannot open a socket to tell anyone. The posture says the
+   weak sentence ("the child still reads what the user reads, media
+   included") and never the strong one.
+
+Decision (2026-10-18): the filesystem half lands behind the same opt-in knob,
+extended — `resource.ffmpeg_sandbox: none|net|fs|net+fs` (default `none`, an
+unknown value still a validation error). `fs` arms the bwrap wrap around every
+Linux child; `net+fs` arms both, chained unshare-outside-bwrap; bwrap missing
+or the kernel refusing the user namespace steps the half aside and quotes the
+refusal, exactly the degradation the other two halves ship. The halves stay
+independent: a refused fs half never tears down net or the cap.
+
+Consequences, measured rather than assumed:
+1. *The boundaries hold where they claim to.* A chained (`net+fs`) child
+   answers both boundary questions in one probe: `/usr` is read-only to it
+   and loopback is dead (`TestNetFsChain` — the answer read off the child,
+   not asserted by the code). The workspace takes writes
+   (`TestFsChildWritesWorkspaceAndNotTheRoot`), reads outside it work (the
+   premise's witness: `TestFsChildReadsOutsideTheWorkspace`), the host's
+   `/tmp` is masked while the child's own works (`TestFsTmpIsFresh`), a
+   relative workspace refuses the half instead of binding a guess
+   (`TestFsArmedWithoutWorkspaceRefuses`), and a refusing bwrap leaves the
+   network half armed (`TestBwrapRefusalLeavesNetArmed`). Renders are
+   byte-identical through the wrap (`TestFsRenderMatchesTheBareRender`), and
+   cancellation reaches the child — bwrap builds no PID namespace, so the
+   group kill arrives directly; measured, not assumed, because "no shield
+   here" is exactly the shape of assumption the network half broke.
+2. *Cancellation composes with the new wrap unchanged.* The tree stop
+   (D20's amendment) enumerates descendants from /proc and kills them
+   directly; bwrap appears in that walk like any other fork. The process
+   group reaches bwrap's child without special handling — the leg
+   (`TestCancelReachesThroughTheFsWrap`) is the insurance policy on that
+   sentence.
+3. *The read half stays open on the ROADMAP, with its constraint named.* The
+   fs item's original phrasing ("an FFmpeg that reaches for files still sees
+   everything xcut itself can") describes read confinement, which by-reference
+   imports make a design problem, not a flag. What would settle it: per-call
+   media-path binds declared by the media entry points (invasive, precise),
+   or a workspace-copy import mode (changes the product's storage story). Both
+   are owner-visible decisions about what "import" means; neither is a night.
+4. *Kylin-shaped hosts degrade honestly.* bwrap does not ship by default on
+   every distribution this project targets. A host without it refuses the
+   half by name (posture: "bwrap is not installed here") — a refusal is a
+   true sentence about that host, not a broken render; the rung arrives there
+   when bubblewrap does. The container rig now installs bubblewrap so the
+   live legs measure the real kernel mechanism, not a stub.

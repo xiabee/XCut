@@ -362,10 +362,10 @@ func Resolve(cfg *Config) error {
 	switch r.FFmpegSandbox {
 	case "", "none":
 		r.FFmpegSandbox = "none"
-	case "net":
+	case "net", "fs", "net+fs":
 	default:
 		return xcerr.E(xcerr.CodeValidation,
-			fmt.Sprintf("invalid resource.ffmpeg_sandbox %q (want none|net)", r.FFmpegSandbox), nil)
+			fmt.Sprintf("invalid resource.ffmpeg_sandbox %q (want none|net|fs|net+fs)", r.FFmpegSandbox), nil)
 	}
 	// Normalise the pointer so every consumer (and `xcut config show`) sees a
 	// decided bool; the "unsaid" reading only exists between layers.

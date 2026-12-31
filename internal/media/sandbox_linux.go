@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,11 +53,17 @@ type wrapPart struct {
 }
 
 // describe words the half in the posture's honest register: the namespace half
-// is kernel-enforced at creation, the memory half only started a scope. mb
-// rides along so the memory half names the number it asked for.
+// is kernel-enforced at creation, the memory half only started a scope, and the
+// filesystem half is a read-only view of the disk — the one sentence it may
+// honestly say, and no more (the child still reads what the user reads; media
+// lives where the user put it). mb rides along so the memory half names the
+// number it asked for.
 func (p wrapPart) describe(mb int64) string {
-	if p.kind == "net" {
+	switch p.kind {
+	case "net":
 		return "a fresh network namespace (no interfaces, so nothing connects — measured: even loopback is dead; PID and mount namespaces ride along), enforced by the kernel at namespace creation"
+	case "fs":
+		return "a read-only view of the filesystem with only the workspace writable and a fresh /tmp (mount namespace, enforced by the kernel at mount time — the child still reads what the user reads, media included)"
 	}
 	return "a systemd scope with MemoryMax=" + strconv.FormatInt(mb, 10) + "M and no swap"
 }
@@ -107,16 +114,22 @@ func sandboxFor(mb int64, pol SandboxPolicy) sandboxState {
 }
 
 func resolveSandbox(mb int64, pol SandboxPolicy) sandboxState {
-	if mb <= 0 && !pol.NetIsolation {
+	if mb <= 0 && !pol.NetIsolation && !pol.FSIsolation {
 		return sandboxState{reason: "no cap configured (resource.ffmpeg_max_memory_mb = 0) and no sandbox policy (resource.ffmpeg_sandbox = none)"}
 	}
 
+	// Outermost first: the scope's cgroup contains everything under it, the
+	// network namespace isolates what the bind choreography runs, and the
+	// mount table is the innermost shell around the child.
 	var parts []wrapPart
 	if mb > 0 {
 		parts = append(parts, memoryPart(mb))
 	}
 	if pol.NetIsolation {
 		parts = append(parts, netPart())
+	}
+	if pol.FSIsolation {
+		parts = append(parts, fsPart(pol.Workspace))
 	}
 
 	var chain []string // interleaved: args..., bin, args..., bin(args end with "--")
@@ -235,6 +248,58 @@ func netPart() wrapPart {
 // per pid namespace, so the wrap's --pid shields the child from them).
 func unshareArgs() []string {
 	return []string{"--user", "--map-root-user", "--fork", "--mount", "--mount-proc", "--pid", "--net", "--"}
+}
+
+// fsPart resolves the filesystem half (D21): a read-only view of the whole
+// filesystem with only the workspace writable and a fresh /tmp. The boundary
+// is a mount table the kernel builds or doesn't — like the network half, a
+// passing probe is enforcement, and there is no weaker wrap to fall back to.
+// What this half deliberately does not claim: read confinement. Media is
+// imported by reference ("the file may live anywhere on disk"), so an honest
+// rung leaves the child reading what the user reads and confines what it can
+// change; the posture says exactly that sentence and no stronger one.
+func fsPart(workspace string) wrapPart {
+	bin, err := exec.LookPath("bwrap")
+	if err != nil {
+		return wrapPart{reason: "filesystem isolation unavailable: bwrap is not installed here"}
+	}
+	if !filepath.IsAbs(workspace) {
+		return wrapPart{reason: "filesystem isolation unavailable: the workspace root is not an absolute path (" + workspace + "), so there is nothing safe to bind read-write"}
+	}
+	probe := "/bin/true"
+	if p, err := exec.LookPath("true"); err == nil {
+		if _, err := os.Stat(p); err == nil {
+			probe = p
+		}
+	}
+	args := bwrapArgs(workspace)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, append(append([]string{}, args...), probe)...).CombinedOutput()
+	if err != nil {
+		return wrapPart{reason: "filesystem isolation refused by this kernel (" + firstLine(string(out)) + "): children run without it"}
+	}
+	return wrapPart{kind: "fs", bin: bin, args: args}
+}
+
+// bwrapArgs builds the mount choreography, order being the whole point: the
+// user namespace first (an unprivileged caller can build a mount namespace
+// only inside one — the same order the network half measured), the device and
+// proc trees a media tool needs, then the read-only root, the workspace bound
+// back read-write over it, and a fresh /tmp on top of the ro view so ffmpeg's
+// scratch space works and nothing written there outlives the child. The
+// trailing "--" hands the rest to the child verbatim, like every wrapper in
+// this package.
+func bwrapArgs(workspace string) []string {
+	return []string{
+		"--unshare-user",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		"--ro-bind", "/", "/",
+		"--bind", workspace, workspace,
+		"--tmpfs", "/tmp",
+		"--",
+	}
 }
 
 // scopeArgs builds the systemd-run argv up to and including the "--" that separates the

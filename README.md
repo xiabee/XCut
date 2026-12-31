@@ -334,7 +334,7 @@ xcut analyze <project>                                               # 量取色
 | `resource.max_analysis_workers` | 2 | 一次分析同时推进多少个素材（子进程数仍受 `max_ffmpeg_processes` 限制） |
 | `resource.ffmpeg_threads` | 2 | 每进程 `-threads` |
 | `resource.ffmpeg_max_memory_mb` | 1536 | 单 ffmpeg 进程内存上限（Windows 由 job object 强制；Linux 由 systemd scope 的 `MemoryMax` 强制，混合 cgroup 的机器上可能不生效，见 docs/OPERATIONS.md；超限 = 编码器因分配失败退出，渲染响亮报错）。实测最贵的正常子进程是 xfade 渲染 566 MB，默认值据此定；0 = 不限，高分辨率渲染可再调高 |
-| `resource.ffmpeg_sandbox` | `none` | Linux 子进程网络隔离（D20）：`net` 时每个 ffmpeg/ffprobe 跑在 `unshare` 建的新 network namespace 里——无任何网络接口（loopback 也不通），PID/mount namespace 随行；本地文件工作流不碰网络，开启不损失任何功能，解码器漏洞无法再外联。内核级边界，探测通过即生效；与内存帽独立启停、可叠加（scope 在外、namespace 在内）。Windows 上此旋钮休眠（job object 是那边的机制） |
+| `resource.ffmpeg_sandbox` | `none` | Linux 子进程沙箱（D20/D21）：`net` 时每个 ffmpeg/ffprobe 跑在 `unshare` 建的新 network namespace 里——无任何网络接口（loopback 也不通），PID/mount namespace 随行，解码器漏洞无法再外联；`fs` 时再套 bwrap 挂载编排——整个文件系统只读、仅工作区可写、全新 /tmp（注意：按引用导入的媒体仍可读，边界是写包容，posture 只说这句实话）；`net+fs` 两者同开（读得到、传不出、写不进的实质闭环）。内核级边界，探测通过即生效；三半（内存帽/网络/文件系统）独立启停、独立拒绝、可叠加（scope 在外、unshare 中、bwrap 内）；载体缺席（如无 systemd/bwrap）时该半拒绝并在 doctor 姿态里引用原因，绝不静默降级。Windows 上此旋钮休眠（job object 是那边的机制） |
 | `resource.frame_sample_fps` | 2 | 分析采样率 |
 | `resource.analysis_width` | 640 | 分析降采样宽度 |
 | `resource.proxy_enabled` | `true` | 生成低分辨率分析代理（重复分析实测快 10–20×；磁盘由 `max_proxy_gb` 兜住，`false` 可显式关掉） |

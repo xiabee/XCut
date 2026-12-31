@@ -70,15 +70,22 @@ func SetProcessLimit(n int) {
 	limiter = make(chan struct{}, n)
 }
 
-// SandboxPolicy is the network-isolation rung of the child sandbox (D20). On
-// Linux a NetIsolation policy puts every FFmpeg child into a fresh network
-// namespace — no interfaces, so no socket opens — with PID and mount
-// namespaces riding along. The memory cap is a separate, independently armed
-// half; either alone is enough to wrap, and both together chain (scope outside,
-// namespaces inside). Non-Linux platforms have no reader for this today (the
-// job object is Windows' mechanism) and the policy rests unused there.
+// SandboxPolicy is the child sandbox's rungs (D18 memory, D20 network, D21
+// filesystem). On Linux a NetIsolation policy puts every FFmpeg child into a
+// fresh network namespace — no interfaces, so no socket opens — with PID and
+// mount namespaces riding along; an FSIsolation policy wraps the child in a
+// read-only view of the filesystem with only the workspace writable. The
+// memory cap is a separate, independently armed half; any subset wraps, and
+// armed halves chain (scope outside, namespaces inside, the bind mount
+// innermost). Non-Linux platforms have no reader for this today (the job
+// object is Windows' mechanism) and the policy rests unused there.
 type SandboxPolicy struct {
 	NetIsolation bool
+	FSIsolation  bool
+	// Workspace is the absolute root the FSIsolation half leaves writable;
+	// it is only meaningful next to FSIsolation, and a non-absolute value
+	// makes that half refuse rather than bind something guessed.
+	Workspace string
 }
 
 var sandboxPolicy atomic.Pointer[SandboxPolicy]
