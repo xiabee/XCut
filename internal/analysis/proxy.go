@@ -106,7 +106,10 @@ func (s *ProxyStore) Ensure(ctx context.Context, tools media.Tools, srcPath, fin
 	}
 
 	// The encode mirrors the analyzers' canvas: same width, same sampling
-	// fps, audio kept (RMS/onset analyzers read it) at a modest bitrate.
+	// fps, video only. The proxy used to carry a 96k AAC track for the RMS
+	// and onset analyzers; since session #40 those decode the original asset
+	// (Options.AudioPath), so the track had no consumer and cost an audio
+	// re-encode plus ~96 kbps of cached bytes per second of source.
 	threads := proxyThreads
 	if threads <= 0 {
 		threads = tools.Threads
@@ -118,7 +121,7 @@ func (s *ProxyStore) Ensure(ctx context.Context, tools media.Tools, srcPath, fin
 		"-vf", fmt.Sprintf("scale=%d:-2,fps=%s", target, strconv.FormatFloat(fps, 'f', -1, 64)),
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
 		"-pix_fmt", "yuv420p",
-		"-c:a", "aac", "-b:a", "96k", "-ac", "2", "-ar", "48000",
+		"-an",
 		"-movflags", "+faststart",
 		tmpName,
 	}

@@ -58,8 +58,12 @@ func TestProxyEnsureGeneratesOnce(t *testing.T) {
 	if probe.FPS < 1.9 || probe.FPS > 2.1 {
 		t.Errorf("proxy fps %.2f, want ~2", probe.FPS)
 	}
-	if !probe.HasAudio {
-		t.Error("proxy must keep the audio track (RMS/onset analyzers read it)")
+	if probe.HasAudio {
+		// The fixture carries audio and the source probe saw it; the proxy is
+		// video-only on purpose: the audio analyzers decode the original
+		// (Options.AudioPath), so an audio track in the proxy is dead bytes
+		// and an extra AAC re-encode.
+		t.Error("proxy must stay video-only (audio analyzers read the original through Options.AudioPath)")
 	}
 	if filepath.Dir(p) != filepath.Join(dir, "proxy") {
 		t.Errorf("proxy path %q outside the proxy dir", p)
