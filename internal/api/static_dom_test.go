@@ -257,6 +257,74 @@ func TestTheStripPreviewsTheSaveLayout(t *testing.T) {
 	}
 }
 
+// TestIdleUITouchesNothingWhenNothingChanged pins the idle-cost rules the UI
+// acquired on 2026-12-31. Each one regresses through a one-line edit that
+// looks harmless: an asset grid rebuilt on every poll (with a fresh <video>
+// and decoder per uncached thumbnail), a job list re-rendered though nothing
+// on it changed, polling and health checks in a tab nobody is looking at, a
+// whole-strip render per pointermove during a trim drag, and an in-memory
+// thumbnail cache with no ceiling. The strings are load-bearing; a refactor
+// that renames them re-points the guard in the same change.
+func TestIdleUITouchesNothingWhenNothingChanged(t *testing.T) {
+	js := staticFile(t, "static/app.js")
+	for _, want := range []string{
+		// Asset grid: rendered only when the list changed.
+		"if (sig !== assetsSig) {",
+		"releaseAssetVideos();",
+		"function forgetAssetVideo(v)",
+		// Job rows: rendered only when something visible changed.
+		"if (sig !== jobsSig) {",
+		// Assets refresh on a job turning terminal — never on "nothing running".
+		"TERMINAL.has(j.status) && !seenTerminal.has(j.id)",
+		// The poll asks for a bounded window; the server default is larger.
+		"/jobs?limit=20",
+		// A hidden tab polls nothing and comes back with an immediate refresh.
+		"if (document.hidden) { pollTimer = null; return; }",
+		`document.addEventListener("visibilitychange"`,
+		"if (!document.hidden) refreshHealth();",
+		// Trim drags render once per frame.
+		"frame = requestAnimationFrame(() => { frame = null; renderTimeline(); });",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js no longer contains %q", want)
+		}
+	}
+	if strings.Contains(js, "if (!running) refreshAssetsSoon()") {
+		t.Error("assets are refreshed on every idle poll again — refresh them when a job turns terminal")
+	}
+	if strings.Contains(js, "setInterval(refreshHealth, 15000)") {
+		t.Error("the health check runs in hidden tabs again")
+	}
+	// The in-memory thumbnail cache is written only through its bounded path.
+	if n := strings.Count(js, "thumbCache.set("); n != 1 {
+		t.Errorf("thumbCache.set appears %d times, want exactly once (inside rememberThumb, which caps the map)", n)
+	}
+	// The trim's move handler must not render outside its animation frame.
+	start := strings.Index(js, "const move = (ev) => {")
+	if start < 0 {
+		t.Fatal("the trim move handler vanished")
+	}
+	body := js[start:]
+	if end := strings.Index(body, "\n    };"); end >= 0 {
+		body = body[:end]
+	}
+	if !strings.Contains(body, "requestAnimationFrame") || strings.Count(body, "renderTimeline()") != 1 {
+		t.Errorf("the trim move handler renders per pointer event again:\n%s", body)
+	}
+	// The per-job watcher ticks nothing while the tab is hidden.
+	start = strings.Index(js, "const timer = setInterval(async () => {")
+	if start < 0 {
+		t.Fatal("watchUntilDone's interval vanished")
+	}
+	body = js[start:]
+	if end := strings.Index(body, "let job;"); end >= 0 {
+		body = body[:end]
+	}
+	if !strings.Contains(body, "if (document.hidden) return;") {
+		t.Errorf("watchUntilDone no longer skips hidden ticks:\n%s", body)
+	}
+}
+
 func TestEverySubmitFormHasAHandler(t *testing.T) {
 	html := staticFile(t, "static/index.html")
 	js := staticFile(t, "static/app.js")

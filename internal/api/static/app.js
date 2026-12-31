@@ -4,6 +4,12 @@
 const $ = (id) => document.getElementById(id);
 let currentProject = null;
 let pollTimer = null;
+// The poll's own memory: the job rows as last rendered, and which jobs had
+// already finished at the previous tick. Both exist so that a tick which
+// learns nothing costs one request and no DOM work (see refreshJobs).
+let jobsSig = null;
+let seenTerminal = new Set();
+const TERMINAL = new Set(["succeeded", "failed", "cancelled"]);
 
 /* ---------- i18n ---------- */
 /* Dictionary lives in i18n.js (window.XCUT_I18N, plain JSON so the Go test
@@ -200,6 +206,13 @@ function busy(on) {
   }
 }
 
+// setText assigns only when the text differs. Re-assigning an identical
+// string still replaces the text node and dirties layout, which the health
+// line did every 15 s for as long as the page stayed open.
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function banner(msg) {
   const el = $("banner");
   if (!msg) { el.hidden = true; return; }
@@ -215,17 +228,17 @@ async function refreshHealth() {
   const warn = $("syswarn");
   try {
     const h = await api("/api/v1/health");
-    el.textContent = `v${h.version} · ${t("online")}`;
+    setText(el, `v${h.version} · ${t("online")}`);
     el.className = "health ok";
     // Setup guidance: a double-clicked exe usually means no PATH-managed
     // FFmpeg. Stay visible until the toolchain appears; the one-click
     // installer (pinned official source) sits in the same strip.
     warn.hidden = h.ffmpeg !== "missing";
     $("btn-setup-ffmpeg").hidden = h.ffmpeg === "ok" || installPoll !== null;
-    if (warn.hidden) $("syswarn-text").textContent = "";
-    else $("syswarn-text").textContent = t("FFmpeg not found — put ffmpeg.exe and ffprobe.exe next to xcut.exe (or in a bin folder beside it), or install them on PATH, then restart.");
+    if (warn.hidden) setText($("syswarn-text"), "");
+    else setText($("syswarn-text"), t("FFmpeg not found — put ffmpeg.exe and ffprobe.exe next to xcut.exe (or in a bin folder beside it), or install them on PATH, then restart."));
   } catch (_) {
-    el.textContent = t("offline");
+    setText(el, t("offline"));
     el.className = "health bad";
   }
 }
@@ -361,6 +374,10 @@ function selectProject(p) {
   const tl = $("btn-timeline");
   tl.dataset.armed = "";
   tl.textContent = t("2 · Timeline");
+  // The next poll must render the new project's rows and notice its finished
+  // jobs afresh, not compare them against the previous project's.
+  jobsSig = null;
+  seenTerminal = new Set();
   refreshAssets();
   refreshJobs();
   refreshTimeline();
@@ -540,6 +557,39 @@ function paintThumb(el, url) {
   el.appendChild(img);
 }
 
+// The localStorage copy is capped (THUMB_MAX); the in-memory map was not, and
+// a long session across many projects grew it one data URL per asset. Maps
+// iterate in insertion order, so the first key is the oldest capture.
+function rememberThumb(id, url) {
+  thumbCache.set(id, url);
+  if (thumbCache.size > THUMB_MAX) thumbCache.delete(thumbCache.keys().next().value);
+}
+
+// Thumbnail captures in flight. The <video> elements are detached from the
+// grid (display:none) and each holds a decoder until its frame lands; a
+// refresh that rebuilds the grid while captures are pending used to leave
+// them alive with no way to fire, one decoder per pending asset per refresh.
+let assetVideos = [];
+function forgetAssetVideo(v) {
+  v.removeAttribute("src");
+  v.load(); // the documented way to hand the decoder back
+  const i = assetVideos.indexOf(v);
+  if (i >= 0) assetVideos.splice(i, 1);
+}
+function releaseAssetVideos() {
+  for (const v of assetVideos.slice()) forgetAssetVideo(v);
+}
+
+// The asset list is compared before it is rendered: the poll asks for it
+// often, and an unchanged list must cost nothing — rebuilding meant tearing
+// down every card and, per uncached thumbnail, a fresh <video> and a decoder.
+// The signature is the list itself; anything that would render differently
+// does, anything that would not, does not.
+let assetsSig = null;
+function assetSignature(pid, assets) {
+  return pid + "\n" + JSON.stringify(assets);
+}
+
 // One repaint per batch: with N assets each landing at its own time, an
 // unguarded renderTimeline() meant up to N full timeline redraws per refresh.
 let thumbRepaintTimer = null;
@@ -554,67 +604,76 @@ async function refreshAssets() {
   const pid = currentProject.id;
   const { assets } = await api(`/api/v1/projects/${pid}`);
   if (projectChangedSince(pid)) return;
-  const grid = $("asset-grid");
-  grid.innerHTML = "";
-  for (const a of assets) {
-    const mb = (a.size_bytes / 1048576).toFixed(1) + " MB";
-    const card = document.createElement("div");
-    card.className = "asset-card";
-    const thumb = document.createElement("div");
-    thumb.className = "asset-thumb";
-    const meta = document.createElement("div");
-    meta.className = "asset-meta";
-    // Untrusted by policy: filenames are user input, textContent only.
-    const name = document.createElement("div");
-    name.className = "asset-name";
-    name.textContent = a.filename;
-    name.title = a.filename;
-    const sub = document.createElement("div");
-    sub.className = "asset-sub";
-    sub.textContent = `${fmtDur(a.duration_s)} · ${mb} · ${a.video_codec}${a.has_audio ? " + " + a.audio_codec : ""}`;
-    meta.append(name, sub);
-    card.append(thumb, meta);
-    grid.appendChild(card);
-    const held = cachedThumb(a);
-    if (held) {
-      thumbCache.set(a.id, held);
-      paintThumb(thumb, held);
-      continue; // no media fetch, no decoder
+  const sig = assetSignature(pid, assets);
+  if (sig !== assetsSig) {
+    assetsSig = sig;
+    releaseAssetVideos();
+    const grid = $("asset-grid");
+    grid.innerHTML = "";
+    for (const a of assets) {
+      const mb = (a.size_bytes / 1048576).toFixed(1) + " MB";
+      const card = document.createElement("div");
+      card.className = "asset-card";
+      const thumb = document.createElement("div");
+      thumb.className = "asset-thumb";
+      const meta = document.createElement("div");
+      meta.className = "asset-meta";
+      // Untrusted by policy: filenames are user input, textContent only.
+      const name = document.createElement("div");
+      name.className = "asset-name";
+      name.textContent = a.filename;
+      name.title = a.filename;
+      const sub = document.createElement("div");
+      sub.className = "asset-sub";
+      sub.textContent = `${fmtDur(a.duration_s)} · ${mb} · ${a.video_codec}${a.has_audio ? " + " + a.audio_codec : ""}`;
+      meta.append(name, sub);
+      card.append(thumb, meta);
+      grid.appendChild(card);
+      const held = cachedThumb(a);
+      if (held) {
+        rememberThumb(a.id, held);
+        paintThumb(thumb, held);
+        continue; // no media fetch, no decoder
+      }
+      // Real thumbnail: seek a client-side video to 1s and paint a frame.
+      const v = document.createElement("video");
+      v.muted = true;
+      v.preload = "metadata";
+      v.style.display = "none";
+      v.src = `/api/v1/projects/${pid}/assets/${encodeURIComponent(a.id)}/file#t=1`;
+      assetVideos.push(v);
+      v.addEventListener("loadeddata", () => {
+        try {
+          const c = document.createElement("canvas");
+          c.width = 184; c.height = 104;
+          c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+          thumb.appendChild(c);
+          const url = c.toDataURL("image/jpeg", 0.6);
+          rememberThumb(a.id, url);
+          storeThumb(a, url);
+          forgetAssetVideo(v); // release the decoder
+          // The timeline may have rendered before this capture landed (its
+          // blocks read the same cache); repaint once so blocks are not dark.
+          scheduleThumbRepaint();
+        } catch (_) { forgetAssetVideo(v); /* frame capture is best-effort */ }
+      }, { once: true });
+      // An asset that will not decode must not keep its element — and its
+      // retrying loader — alive either.
+      v.addEventListener("error", () => forgetAssetVideo(v), { once: true });
+      grid.appendChild(v);
     }
-    // Real thumbnail: seek a client-side video to 1s and paint a frame.
-    const v = document.createElement("video");
-    v.muted = true;
-    v.preload = "metadata";
-    v.style.display = "none";
-    v.src = `/api/v1/projects/${pid}/assets/${encodeURIComponent(a.id)}/file#t=1`;
-    v.addEventListener("loadeddata", () => {
-      try {
-        const c = document.createElement("canvas");
-        c.width = 184; c.height = 104;
-        c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-        thumb.appendChild(c);
-        const url = c.toDataURL("image/jpeg", 0.6);
-        thumbCache.set(a.id, url);
-        storeThumb(a, url);
-        v.src = ""; // release the decoder
-        // The timeline may have rendered before this capture landed (its
-        // blocks read the same cache); repaint once so blocks are not dark.
-        scheduleThumbRepaint();
-      } catch (_) { /* frame capture is best-effort */ }
-    }, { once: true });
-    grid.appendChild(v);
-  }
-  // The transcribe/ROI picker mirrors the asset list (first = default).
-  // Rebuilding it invalidates whatever the ROI status line was showing,
-  // so refresh that too — after a project switch the status would
-  // otherwise stay blank until the user touches the picker by hand.
-  const sel = $("subs-asset");
-  sel.innerHTML = "";
-  for (const a of assets) {
-    const o = document.createElement("option");
-    o.value = a.id;
-    o.textContent = a.filename;
-    sel.appendChild(o);
+    // The transcribe/ROI picker mirrors the asset list (first = default).
+    // Rebuilding it invalidates whatever the ROI status line was showing,
+    // so refresh that too — after a project switch the status would
+    // otherwise stay blank until the user touches the picker by hand.
+    const sel = $("subs-asset");
+    sel.innerHTML = "";
+    for (const a of assets) {
+      const o = document.createElement("option");
+      o.value = a.id;
+      o.textContent = a.filename;
+      sel.appendChild(o);
+    }
   }
   refreshROIStatus();
 }
@@ -624,6 +683,36 @@ async function refreshAssets() {
 // one unhandled rejection used to stop rescheduling forever, silently
 // freezing the job panel and leaving busy() buttons stuck.
 let pollFailures = 0;
+
+function renderJobs(shown) {
+  const ul = $("jobs");
+  ul.innerHTML = "";
+  for (const j of shown) {
+    const li = document.createElement("li");
+    li.className = j.status;
+    const pct = j.status === "running" ? ` ${Math.round((j.progress || 0) * 100)}%` : "";
+    // error_message may echo hostile input (e.g. filenames): textContent only.
+    const status = document.createElement("span");
+    status.className = "status";
+    status.textContent = `${j.status}${pct}`;
+    const type = document.createElement("span");
+    type.className = "type";
+    type.textContent = j.type;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = j.error_message || j.id;
+    li.append(status, type, meta);
+    if (j.status === "running" || j.status === "queued") {
+      const cancel = document.createElement("button");
+      cancel.className = "cancel";
+      cancel.textContent = t("Cancel");
+      cancel.addEventListener("click", () => cancelJob(j.id));
+      li.append(cancel);
+    }
+    ul.appendChild(li);
+  }
+}
+
 async function refreshJobs() {
   if (!currentProject) {
     // Keep the loop alive: a deleted project must not kill polling
@@ -633,43 +722,35 @@ async function refreshJobs() {
   }
   const pid = currentProject.id;
   try {
-    const { jobs } = await api(`/api/v1/projects/${pid}/jobs`);
+    // The server keeps every active row plus the newest finished ones up to
+    // the limit (default 50); twelve are shown, and the rest of the window
+    // is what lets a batch that finished between ticks still be noticed.
+    const { jobs } = await api(`/api/v1/projects/${pid}/jobs?limit=20`);
     pollFailures = 0;
     if (projectChangedSince(pid)) { schedulePoll(2500); return; }
-    const ul = $("jobs");
-    ul.innerHTML = "";
-    let running = false;
-    for (const j of jobs.slice(0, 12)) {
-      const li = document.createElement("li");
-      li.className = j.status;
-      const pct = j.status === "running" ? ` ${Math.round((j.progress || 0) * 100)}%` : "";
-      // error_message may echo hostile input (e.g. filenames): textContent only.
-      const status = document.createElement("span");
-      status.className = "status";
-      status.textContent = `${j.status}${pct}`;
-      const type = document.createElement("span");
-      type.className = "type";
-      type.textContent = j.type;
-      const meta = document.createElement("span");
-      meta.className = "meta";
-      meta.textContent = j.error_message || j.id;
-      li.append(status, type, meta);
-      if (j.status === "running" || j.status === "queued") {
-        running = true;
-        const cancel = document.createElement("button");
-        cancel.className = "cancel";
-        cancel.textContent = t("Cancel");
-        cancel.addEventListener("click", () => cancelJob(j.id));
-        li.append(cancel);
-      }
-      ul.appendChild(li);
+    const shown = jobs.slice(0, 12);
+    // Only a visible change re-renders: ids, statuses, whole-percent progress,
+    // messages. An idle poll now changes nothing on screen and touches no DOM.
+    const sig = shown.map((j) => `${j.id}|${j.type}|${j.status}|${j.status === "running" ? Math.round((j.progress || 0) * 100) : ""}|${j.error_message || ""}`).join("\n");
+    if (sig !== jobsSig) {
+      jobsSig = sig;
+      renderJobs(shown);
+      // A subtitles job in the list (started anywhere — CLI, another tab)
+      // means the artifacts may have just changed: refresh the panel. Once
+      // per visible change, not per tick: a finished subtitles job used to
+      // cost a status request on every idle poll for as long as it stayed
+      // in the window.
+      if (shown.some((j) => j.type === "subtitles")) refreshSubtitlesStatus();
     }
+    const running = shown.some((j) => j.status === "running" || j.status === "queued");
     busy(running);
-    // A subtitles job in the batch (started anywhere — CLI, another tab)
-    // means the artifacts may have just changed: refresh the panel.
-    if (jobs.some((j) => j.type === "subtitles")) refreshSubtitlesStatus();
-    // Refresh assets once after a batch of work likely changed them.
-    if (!running) refreshAssetsSoon();
+    // Assets change when work finishes — here, from the CLI, in another tab —
+    // and every path that changes them leaves a job row that turned terminal.
+    // A finished row the previous tick did not know is that signal; an idle
+    // poll sees none and refreshes nothing (it used to refresh the asset
+    // grid on every idle tick).
+    if (shown.some((j) => TERMINAL.has(j.status) && !seenTerminal.has(j.id))) refreshAssetsSoon();
+    seenTerminal = new Set(shown.filter((j) => TERMINAL.has(j.status)).map((j) => j.id));
     schedulePoll(running ? 800 : 2500);
   } catch (e) {
     pollFailures++;
@@ -695,8 +776,23 @@ function refreshAssetsSoon() {
 
 function schedulePoll(ms) {
   clearTimeout(pollTimer);
+  // A hidden tab does not poll. The user cannot see the panel, and a laptop
+  // left on a background tab used to hit serve every 2.5 s — every 800 ms
+  // during a job — for nothing. Coming back visible restarts the loop with an
+  // immediate refresh, so nothing shown is stale for more than a tick.
+  if (document.hidden) { pollTimer = null; return; }
   pollTimer = setTimeout(refreshJobs, ms);
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+    return;
+  }
+  refreshJobs();
+  refreshHealth();
+});
 
 /* ---------- actions ---------- */
 async function trigger(path, body) {
@@ -720,6 +816,10 @@ async function watchUntilDone(jobID) {
   const pid = currentProject && currentProject.id;
   let misses = 0;
   const timer = setInterval(async () => {
+    // Same rule as the poll: a hidden tab watches nothing. The job keeps
+    // running on the server; the first tick after the tab is visible sees
+    // its outcome.
+    if (document.hidden) return;
     let job;
     try {
       job = (await api(`/api/v1/jobs/${jobID}`)).job;
@@ -1180,6 +1280,9 @@ function attachTrim(block, handle, other, i, dir, px, total) {
     const clip = clipEdits[i];
     const orig = dir < 0 ? clip.source_start : clip.source_end;
     const secsPerPx = total / Math.max(strip.clientWidth, 1);
+    // One render per frame, not per pointer event: a drag delivers several
+    // pointermoves per frame and each one rebuilt the whole strip.
+    let frame = null;
     const move = (ev) => {
       const dt = (ev.clientX - startX) * secsPerPx * (clip.speed > 0 ? clip.speed : 1);
       let v = orig + dir * dt;
@@ -1190,11 +1293,12 @@ function attachTrim(block, handle, other, i, dir, px, total) {
         v = Math.max(clip.source_start + 0.1, v);
         clip.source_end = v;
       }
-      renderTimeline();
+      if (frame === null) frame = requestAnimationFrame(() => { frame = null; renderTimeline(); });
     };
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      if (frame !== null) { cancelAnimationFrame(frame); frame = null; }
       relayoutClips(clipEdits);
       renderTimeline();
     };
@@ -2057,7 +2161,10 @@ async function loadStyles() {
 }
 
 refreshHealth();
-setInterval(refreshHealth, 15000);
+// The health line is a liveness hint for a page someone is looking at: a
+// hidden tab does not need it (the visibilitychange handler refreshes it on
+// the way back).
+setInterval(() => { if (!document.hidden) refreshHealth(); }, 15000);
 $("lang").addEventListener("change", (e) => setLang(e.target.value));
 $("sign-out").addEventListener("click", signOut);
 // A session restored from sessionStorage means the sign-out affordance has to

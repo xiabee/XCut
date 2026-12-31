@@ -156,6 +156,10 @@ curl -X PUT  http://127.0.0.1:8619/api/v1/projects/<id>/assets/<aid>/roi -d '{"x
 ```
 
 异步任务端点返回 `202` 与 `job_id`；轮询 `GET /api/v1/jobs/{id}`。
+任务列表 `GET /api/v1/jobs` 与 `GET /api/v1/projects/<id>/jobs` 接受
+`?limit=N`（默认 50，范围 0–500，越界返回 `400`）：最近 N 条终态任务，加上
+全部排队/运行中的任务——活动任务永不被截掉。Web UI 用 `limit=20` 轮询，
+所以历史再长，一次轮询的体积也不随之增长。
 每个工程同时只允许一个 analyze/timeline/render 任务排队或运行——重复
 触发返回 `409`（导入永不去重）。活动任务在 Web UI 里有取消按钮；
 CLI 运行（在你自己的终端里同步执行）用 Ctrl+C 取消。
