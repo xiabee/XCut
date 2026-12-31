@@ -19,7 +19,7 @@ type RustAudioAnalyzer struct {
 }
 
 func (a RustAudioAnalyzer) Name() string { return "audio_rms_rust" }
-func (a RustAudioAnalyzer) Version() int { return 1 }
+func (a RustAudioAnalyzer) Version() int { return 2 }
 
 func (a RustAudioAnalyzer) Analyze(ctx context.Context, opts Options, path string, hasAudio bool, log *slog.Logger) ([]FeatureTrack, error) {
 	if !hasAudio {
@@ -35,7 +35,7 @@ func (a RustAudioAnalyzer) Analyze(ctx context.Context, opts Options, path strin
 	raw, err := worker.CallWithTimeout(ctx, a.Bin, worker.Request{
 		Protocol: worker.Protocol,
 		Op:       "audio_rms",
-		Input:    path,
+		Input:    audioInput(opts, path),
 		Params:   map[string]any{"window_sec": 0.5},
 	}, timeout)
 	if err != nil {

@@ -259,6 +259,11 @@ func (d Deps) analysisInputBase(ctx context.Context, asset *storage.Asset, baseO
 		return baseOpts, base, asset.Path, nil
 	}
 	opts.UseProxy = true
+	// Video analyzers read the proxy; audio analyzers read the original
+	// (Options.AudioPath): proxy audio is lossy AAC and onset/RMS deserve
+	// the real waveform. A proxy generation error above keeps both on the
+	// original.
+	opts.AudioPath = asset.Path
 	return opts, base, proxyPath, nil
 }
 

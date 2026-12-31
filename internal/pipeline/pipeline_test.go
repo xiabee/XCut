@@ -285,6 +285,45 @@ func TestAnalyzeWithProxy(t *testing.T) {
 	}
 }
 
+// TestProxyAnalysisTakesAudioFromTheOriginal pins the split the audio-source
+// fix rests on: with proxy_enabled the video analyzers decode the generated
+// proxy, while the Options handed to the run name the original asset as
+// AudioPath so RMS and onset read the real waveform (not the proxy's 96k AAC);
+// with the proxy disabled nothing is diverted and AudioPath stays empty.
+func TestProxyAnalysisTakesAudioFromTheOriginal(t *testing.T) {
+	d, p := analyzeSetup(t, 1)
+	assets, err := d.DB.ListAssets(context.Background(), p.ID)
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("ListAssets: %d assets (%v)", len(assets), err)
+	}
+	asset := assets[0]
+
+	off := false
+	d.Cfg.Resource.ProxyEnabled = &off
+	optsOff, _, pathOff, err := d.analysisInputBase(context.Background(), &asset, d.analysisOpts(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pathOff != asset.Path || optsOff.UseProxy || optsOff.AudioPath != "" {
+		t.Fatalf("proxy-disabled input: path=%q useProxy=%v audioPath=%q, want the asset itself and no AudioPath",
+			pathOff, optsOff.UseProxy, optsOff.AudioPath)
+	}
+
+	proxyOn := true
+	d.Cfg.Resource.ProxyEnabled = &proxyOn
+	d.Cfg.Resource.AnalysisWidth = 160 // fixture is 320-wide → proxy decision fires
+	optsOn, _, pathOn, err := d.analysisInputBase(context.Background(), &asset, d.analysisOpts(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !optsOn.UseProxy || pathOn == "" || pathOn == asset.Path {
+		t.Fatalf("proxy-enabled input: path=%q useProxy=%v, want a generated proxy beside the original", pathOn, optsOn.UseProxy)
+	}
+	if optsOn.AudioPath != asset.Path {
+		t.Fatalf("proxy-enabled input carries AudioPath=%q, want the original asset %q", optsOn.AudioPath, asset.Path)
+	}
+}
+
 // TestTimelineBackupAndRestore: a style regeneration backs up the previous
 // document, and RestoreTimelineBackup swaps it back (twice — the swap is
 // its own undo).

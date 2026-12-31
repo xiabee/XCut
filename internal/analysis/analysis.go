@@ -48,6 +48,13 @@ type Options struct {
 	// UseProxy marks results computed from a generated low-res proxy. It is
 	// part of the cache key: proxy and original analysis never cross-serve.
 	UseProxy bool
+	// AudioPath is the file the audio analyzers decode instead of path. The
+	// pipeline sets it to the original asset whenever path is a generated
+	// proxy: the proxy's audio is 96k AAC, which softens the transients onset
+	// detection is built on and shifts absolute RMS levels, while decoding
+	// audio from the source is cheap (0.12-0.18 s per 60 s of audio,
+	// PERFORMANCE.md). Empty = path itself (an unproxied analysis or a test).
+	AudioPath string
 	// CallTimeout bounds each individual analyzer execution (an ffmpeg
 	// process that hangs must not pin a worker slot forever). 0 disables
 	// the per-call cap — the job context still applies.
@@ -60,6 +67,15 @@ type Options struct {
 	// namespace beside PlayerSig (ConfigKey.PlayerSigMR). Set exactly
 	// when a band-model presence analyzer is in the list.
 	PlayerSigMR string
+}
+
+// audioInput returns the file an audio analyzer should decode: the original
+// source the pipeline supplied beside a proxy, or path when none was given.
+func audioInput(opts Options, path string) string {
+	if opts.AudioPath != "" {
+		return opts.AudioPath
+	}
+	return path
 }
 
 // Analyzer is the pluggable analysis unit. Future Rust/AI workers implement

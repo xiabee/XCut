@@ -26,7 +26,7 @@ import (
 type AudioOnsetAnalyzer struct{}
 
 func (AudioOnsetAnalyzer) Name() string { return "audio_onset" }
-func (AudioOnsetAnalyzer) Version() int { return 1 }
+func (AudioOnsetAnalyzer) Version() int { return 2 }
 
 // DSP constants (versioned with the analyzer: changing these is a behavior
 // change and must bump Version).
@@ -59,7 +59,7 @@ func (a AudioOnsetAnalyzer) Analyze(ctx context.Context, opts Options, path stri
 	err := media.StreamStdout(ctx, opts.Tools.FFmpeg, p.consume,
 		"-hide_banner", "-nostdin", "-v", "error",
 		"-threads", "1",
-		"-i", path,
+		"-i", audioInput(opts, path),
 		"-vn", "-ac", "1", "-ar", strconv.Itoa(onsetSampleRate),
 		"-f", "s16le", "-",
 	)

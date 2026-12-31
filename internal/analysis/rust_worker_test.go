@@ -196,7 +196,7 @@ func TestRustAudioAnalyzerMeasuresBareAudio(t *testing.T) {
 	if tr.Kind != "audio_rms_db" || tr.Unit != "dBFS" {
 		t.Errorf("emitted %s/%s, want audio_rms_db/dBFS — the kind consumers read", tr.Kind, tr.Unit)
 	}
-	if tr.Analyzer != "audio_rms_rust" || tr.Version != 1 {
+	if tr.Analyzer != "audio_rms_rust" || tr.Version != 2 {
 		t.Errorf("provenance came back as %s/v%d", tr.Analyzer, tr.Version)
 	}
 	if len(tr.Samples) == 0 {

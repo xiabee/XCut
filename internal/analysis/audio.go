@@ -17,7 +17,7 @@ import (
 type AudioAnalyzer struct{}
 
 func (AudioAnalyzer) Name() string { return "audio_rms" }
-func (AudioAnalyzer) Version() int { return 1 }
+func (AudioAnalyzer) Version() int { return 2 }
 
 // windowSamples: 22050 samples @ 44100 Hz ⇒ 0.5 s RMS windows regardless of
 // the container's native sample rate (we resample first).
@@ -35,7 +35,7 @@ func (a AudioAnalyzer) Analyze(ctx context.Context, opts Options, path string, h
 	err := media.StreamStdout(ctx, opts.Tools.FFmpeg, out.sink,
 		"-hide_banner", "-nostdin", "-v", "error",
 		"-threads", strconv.Itoa(maxThreads(opts.Tools.Threads)),
-		"-i", path,
+		"-i", audioInput(opts, path),
 		"-vn", "-af", filter,
 		"-f", "null", "-",
 	)
