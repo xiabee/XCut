@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -304,6 +305,32 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// Job-list bounds. The UI polls these endpoints every 2.5 s, and every 800 ms
+// while a job runs; the default keeps every active row plus enough finished
+// rows for its list, and the ceiling keeps one caller from asking for the
+// whole retained history.
+const (
+	defaultJobsLimit = 50
+	maxJobsLimit     = 500
+)
+
+// jobsListLimit reads ?limit from a job-list request. Absent means the
+// default; anything but an integer in 0..maxJobsLimit is a validation error
+// rather than a silent default — a caller asking for 5000 and receiving 50
+// would never learn the difference.
+func jobsListLimit(r *http.Request) (int, error) {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return defaultJobsLimit, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > maxJobsLimit {
+		return 0, xcerr.E(xcerr.CodeValidation,
+			"limit must be a whole number between 0 and "+strconv.Itoa(maxJobsLimit), err)
+	}
+	return n, nil
+}
+
 func (s *Server) handleProjectJobs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	p, err := s.DB.GetProject(r.Context(), id)
@@ -315,7 +342,12 @@ func (s *Server) handleProjectJobs(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, xcerr.E(xcerr.CodeNotFound, "project not found", nil))
 		return
 	}
-	jobs, err := s.DB.ListJobs(r.Context(), p.ID)
+	limit, err := jobsListLimit(r)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	jobs, err := s.DB.ListJobsRecent(r.Context(), p.ID, limit)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -327,7 +359,12 @@ func (s *Server) handleProjectJobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
-	jobs, err := s.DB.ListJobs(r.Context(), "")
+	limit, err := jobsListLimit(r)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	jobs, err := s.DB.ListJobsRecent(r.Context(), "", limit)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return

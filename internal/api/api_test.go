@@ -160,6 +160,58 @@ func TestJobsEndpoints(t *testing.T) {
 	}
 }
 
+func TestJobsListLimit(t *testing.T) {
+	s := testServer(t)
+	ctx := context.Background()
+	prj, err := s.DB.CreateProject(ctx, "bounded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		j, err := s.DB.CreateJob(ctx, "analyze", prj.ID, "CPU_HEAVY", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.SetJobRunning(ctx, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.FinishJob(ctx, j.ID, storage.StatusSucceeded, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := "/api/v1/projects/" + prj.ID + "/jobs"
+	count := func(path string) int {
+		t.Helper()
+		rec, out := do(t, s, "GET", path, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, rec.Code)
+		}
+		jobs, ok := out["jobs"].([]any)
+		if !ok {
+			t.Fatalf("GET %s: jobs is not a list: %v", path, out)
+		}
+		return len(jobs)
+	}
+	if n := count(base + "?limit=1"); n != 1 {
+		t.Fatalf("limit=1 returned %d finished rows, want 1", n)
+	}
+	if n := count(base); n != 3 {
+		t.Fatalf("default limit returned %d rows, want the 3 that exist", n)
+	}
+	// limit=0 asks for finished history only in principle — none here.
+	if n := count("/api/v1/jobs?limit=0"); n != 0 {
+		t.Fatalf("limit=0 returned %d rows, want 0", n)
+	}
+	// Anything but an integer in range is refused, not quietly clamped.
+	for _, q := range []string{"?limit=abc", "?limit=501", "?limit=-1", "?limit=1.5"} {
+		for _, path := range []string{base + q, "/api/v1/jobs" + q} {
+			if rec, out := do(t, s, "GET", path, ""); rec.Code != http.StatusBadRequest || out["error"] != string(xcerr.CodeValidation) {
+				t.Fatalf("GET %s: %d %v, want 400 validation", path, rec.Code, out)
+			}
+		}
+	}
+}
+
 func TestErrorCodesDoNotLeakInternals(t *testing.T) {
 	s := testServer(t)
 	rec, out := do(t, s, "GET", "/api/v1/projects/prj_x", "")

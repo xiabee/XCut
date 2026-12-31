@@ -258,3 +258,48 @@ func (d *DB) ListJobs(ctx context.Context, projectID string) ([]Job, error) {
 	}
 	return out, rows.Err()
 }
+
+// ListJobsRecent is the poller's view of a project's jobs (all projects when
+// projectID is empty): every job still queued or running, plus the newest
+// `limit` finished ones, newest first. The UI polls this every second or so
+// and renders a dozen rows; ListJobs would hand it the whole retained history
+// (jobs.max_history, 500 rows) on every tick, so the bound lives here rather
+// than in each caller's slice(). A negative limit is a programming error.
+func (d *DB) ListJobsRecent(ctx context.Context, projectID string, limit int) ([]Job, error) {
+	if limit < 0 {
+		return nil, xcerr.E(xcerr.CodeValidation, "job list limit cannot be negative", nil)
+	}
+	q := `WITH recent AS (
+	SELECT id FROM jobs WHERE 1=1`
+	args := []any{}
+	if projectID != "" {
+		q += ` AND project_id = ?`
+		args = append(args, projectID)
+	}
+	q += ` AND status IN (?, ?, ?) ORDER BY created_at DESC, id DESC LIMIT ?
+)
+SELECT ` + jobCols + ` FROM jobs WHERE (status IN (?, ?) OR id IN (SELECT id FROM recent))`
+	// The active rows are scoped here as well: the CTE only bounds finished jobs.
+	if projectID != "" {
+		q += ` AND project_id = ?`
+	}
+	q += ` ORDER BY created_at DESC, id DESC`
+	args = append(args, StatusSucceeded, StatusFailed, StatusCancelled, limit, StatusQueued, StatusRunning)
+	if projectID != "" {
+		args = append(args, projectID)
+	}
+	rows, err := d.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, xcerr.E(xcerr.CodeStorageFailure, "cannot list jobs", err)
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, xcerr.E(xcerr.CodeStorageFailure, "cannot read job row", err)
+		}
+		out = append(out, *j)
+	}
+	return out, rows.Err()
+}

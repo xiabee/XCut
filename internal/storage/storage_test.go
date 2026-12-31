@@ -331,6 +331,118 @@ func TestPruneJobHistory(t *testing.T) {
 	}
 }
 
+func TestListJobsRecent(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	p, err := db.CreateProject(ctx, "recent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := db.CreateProject(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Four finished jobs with distinct, backdated created_at (each driven to a
+	// terminal state before the next — the exclusive-active index refuses
+	// overlapping same-type rows), then a running and a queued one on top.
+	backdate := func(id string, at int64) {
+		t.Helper()
+		if _, err := db.Exec(`UPDATE jobs SET created_at = ? WHERE id = ?`, at, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var finished []string
+	for i := 0; i < 4; i++ {
+		j, err := db.CreateJob(ctx, "analyze", p.ID, "CPU_HEAVY", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetJobRunning(ctx, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishJob(ctx, j.ID, StatusSucceeded, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		backdate(j.ID, int64(100+i))
+		finished = append(finished, j.ID)
+	}
+	running, err := db.CreateJob(ctx, "render", p.ID, "CPU_HEAVY", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetJobRunning(ctx, running.ID); err != nil {
+		t.Fatal(err)
+	}
+	backdate(running.ID, 200)
+	queued, err := db.CreateJob(ctx, "import", p.ID, "CPU_HEAVY", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backdate(queued.ID, 300)
+	// A finished job of another project, older than everything else: it must
+	// never leak into the project-scoped view.
+	foreign, err := db.CreateJob(ctx, "analyze", other.ID, "CPU_HEAVY", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetJobRunning(ctx, foreign.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishJob(ctx, foreign.ID, StatusFailed, "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	backdate(foreign.ID, 50)
+
+	ids := func(jobs []Job) []string {
+		out := make([]string, 0, len(jobs))
+		for _, j := range jobs {
+			out = append(out, j.ID)
+		}
+		return out
+	}
+
+	// Every active row plus the newest `limit` finished ones, newest first.
+	got, err := db.ListJobsRecent(ctx, p.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{queued.ID, running.ID, finished[3], finished[2]}; !slices.Equal(ids(got), want) {
+		t.Fatalf("limit=2: got %v, want %v", ids(got), want)
+	}
+
+	// limit=0 still carries the active rows — a poller must never lose sight
+	// of work in flight because it asked for no history.
+	got, err = db.ListJobsRecent(ctx, p.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{queued.ID, running.ID}; !slices.Equal(ids(got), want) {
+		t.Fatalf("limit=0: got %v, want %v", ids(got), want)
+	}
+
+	// Unscoped: the other project's finished row appears once the limit
+	// reaches past the project's own finished rows.
+	got, err = db.ListJobsRecent(ctx, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{queued.ID, running.ID, finished[3], finished[2], finished[1], finished[0], foreign.ID}; !slices.Equal(ids(got), want) {
+		t.Fatalf("unscoped: got %v, want %v", ids(got), want)
+	}
+
+	// A negative limit is refused, not read as "everything".
+	if _, err := db.ListJobsRecent(ctx, p.ID, -1); xcerr.CodeOf(err) != xcerr.CodeValidation {
+		t.Fatalf("limit=-1: %v", err)
+	}
+
+	// ListJobs keeps meaning the whole retained history (the CLI's view).
+	if got, err = db.ListJobs(ctx, p.ID); err != nil || len(got) != 6 {
+		t.Fatalf("ListJobs: %d rows, %v", len(got), err)
+	}
+}
+
 func TestHasActiveJobs(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
