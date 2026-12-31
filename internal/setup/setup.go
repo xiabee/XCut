@@ -254,6 +254,12 @@ func (in *Installer) runErr(ctx context.Context) error {
 	fetchErr := fetch(ctx, counter, func(int64) {})
 	closeErr := f.Close()
 	if fetchErr != nil {
+		if errors.Is(fetchErr, errOverPin) {
+			// The stream ran past the pin and was cut off there: say which
+			// ceiling it was, in the user's terms, instead of "failed".
+			return xcerr.E(xcerr.CodeResourceLimit,
+				fmt.Sprintf("download exceeded the pinned size (%d bytes) — refusing the artifact", pin.Bytes), fetchErr)
+		}
 		return xcerr.E(xcerr.CodeInternal, "FFmpeg download failed", fetchErr)
 	}
 	if closeErr != nil {
@@ -307,7 +313,28 @@ type countingWriter struct {
 	cb    func(pct float64)
 }
 
+// errOverPin ends a stream that ran past its pinned size; Install maps it to
+// the resource-limit refusal that names the ceiling.
+var errOverPin = errors.New("download exceeds the pinned size")
+
 func (c *countingWriter) Write(p []byte) (int, error) {
+	// The pinned size is a ceiling during the stream, not a verdict after it:
+	// a source that keeps sending is cut off at the pin, so a hijacked or
+	// looping mirror cannot fill the scratch disk while the hash is still
+	// being computed over bytes that were never going to be accepted.
+	if c.total > 0 && c.n+int64(len(p)) > c.total {
+		room := int(c.total - c.n)
+		var n int
+		var err error
+		if room > 0 {
+			n, err = c.w.Write(p[:room])
+			c.n += int64(n)
+		}
+		if err != nil {
+			return n, err
+		}
+		return n, errOverPin
+	}
 	n, err := c.w.Write(p)
 	c.n += int64(n)
 	if c.n-c.last >= progressInterval {

@@ -219,6 +219,52 @@ func TestSizeGateFiresAfterTheProgressCeiling(t *testing.T) {
 	}
 }
 
+// The other direction of the size gate, and the one the "hard ceiling" claim
+// rests on: a source that sends MORE than the pin is cut off during the
+// stream, at the pin — not after it has filled the scratch disk with bytes the
+// hash check was going to reject anyway. The fetcher is synthetic so the
+// cut-off point is exact: twenty 1 MiB chunks offered, a pin of ten.
+func TestSizeGateStopsAnOversizedDownloadMidStream(t *testing.T) {
+	const chunk = 1 << 20
+	pin := pinOf(nil, "")
+	pin.Bytes = 10 * chunk
+	offered := 0
+	root := t.TempDir()
+	in := &Installer{
+		TargetDir:  filepath.Join(root, "bin"),
+		ScratchDir: filepath.Join(root, "scratch"),
+		Artifact:   pin,
+		Verify:     func(string, string) error { return nil },
+		Fetch: func(ctx context.Context, dst io.Writer, progress func(int64)) error {
+			buf := make([]byte, chunk)
+			for i := 0; i < 20; i++ {
+				n, err := dst.Write(buf)
+				offered += n
+				if err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+	err := in.runErr(context.Background())
+	if err == nil {
+		t.Fatal("a download twice the pinned size was accepted")
+	}
+	if code := xcerr.CodeOf(err); code != xcerr.CodeResourceLimit {
+		t.Errorf("code %q, want the resource limit the ceiling raises", code)
+	}
+	if want := fmt.Sprintf("exceeded the pinned size (%d bytes)", pin.Bytes); !strings.Contains(err.Error(), want) {
+		t.Errorf("the refusal does not name the ceiling (%s): %v", want, err)
+	}
+	if offered != 10*chunk {
+		t.Errorf("the stream was cut off after %d bytes, want exactly the pin (%d)", offered, pin.Bytes)
+	}
+	if _, err := os.Stat(filepath.Join(in.TargetDir, "ffprobe.exe")); !os.IsNotExist(err) {
+		t.Error("an oversized artifact still installed tools")
+	}
+}
+
 // TestCountingWriterReportsOncePerInterval pins the batching the doc claims: every
 // write would thrash the mutex the UI polls, so a writer that fires on each chunk is a
 // performance bug, and one that never fires means the progress bar is decoration.
