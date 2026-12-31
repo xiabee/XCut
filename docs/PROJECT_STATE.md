@@ -3,10 +3,85 @@
 > The single source of truth for "what actually works right now".
 > A future agent reading only this file should know the real state.
 
-Updated: 2026-10-13 09:5x +0800 — session #37's paragraph below is the state
-that holds now; session #36's follows it. This section is a session log,
-read oldest first: the state that holds now is the last paragraph before
-`Verification for the night: …` in the newest session paragraph.
+Updated: 2027-01-01 00:35 +0800 — session #39's paragraph below is the state
+that holds now; session #38's follows it (reconstructed from the commits that
+landed its interrupted tree, since that night never wrote one), then #37's.
+This section is a session log, read oldest first: the state that holds now is
+the last paragraph before `Verification for the night: …` in the newest
+session paragraph.
+
+Session #39 (night 2026-12-31 → 2027-01-01) finished the tree night #38 left
+and moved CI off the retired control plane. Its first act was landing D21's
+filesystem rung (e6d63be — complete in the working tree since the interrupted
+#38, never committed), then closing the threads that tree had left. The
+poller's cost was bounded at the source: job lists take `?limit=N` (default
+50, ceiling 500, anything else a `400` validation error rather than a silent
+clamp; `ListJobsRecent` returns every queued/running row plus the newest N
+finished — measured 500 finished + 1 running: 244,470 B → 10,230 B per poll
+at limit=20, −95.8%, no longer growing with history; e10e533), and the Web
+UI now costs nothing when nothing changed (3cfdab8): the job list and asset
+grid re-render only on a changed signature, a rebuilt grid releases the
+decoders it drops and the in-memory thumbnail map is capped, the health line
+writes only changed text, a terminal transition triggers exactly one asset
+refresh, trim drags coalesce to one render per animation frame, and a hidden
+tab polls nothing (visibilitychange refreshes on return) — pinned by
+`TestIdleUITouchesNothingWhenNothingChanged` with negative guards for each
+old behaviour. Three latent defects closed beside it: the installer's FFmpeg
+pin is a ceiling during the stream (`countingWriter` stops at `pin.Bytes`
+and fails as `resource_limit` instead of filling the scratch disk before the
+hash check; 17d3f77); the Windows window-bounds file is written only when
+its bounds change (the 2 s poll used to rewrite the same 40 bytes forever;
+6bb975a); and the bwrap filesystem rung mounts its workspace after `/tmp` —
+the order bubblewrap 0.4.0 applies, which the first Kylin gate measured by
+failing four fs legs (the rig's 0.8.0 sorts mounts by destination and had
+hidden it), pinned in argv by `TestFsOnlyArgvIsWellFormed` (547b3bd). CI is
+D22 (22b13c8): the retired control plane's replacement is a snapshot over
+key-only SSH — `scripts/ci-remote.sh <win-devops|kylin> [fast|full]
+[--test REGEX]` tars the working tree (uncommitted edits included), runs the
+repository's own gate through `scripts/ci-node.{sh,ps1}` in a scratch
+directory beside a lock, keeps the gate log verbatim under
+`.gotmp/ci-remote/`, and deletes tree/lock/log when the log has come back
+(the dispatcher removes them itself if the runner never answered): nothing
+resident on a node, nothing pushed, win-devops' Gitea stays CI-only; gitleaks
+scans history + tree on the dispatching machine, and the verdict is the
+gate's own line plus `REMOTE_RC=0`. Four PowerShell-5.1-over-OpenSSH defects
+were measured and fixed (CLIXML progress records, the lock's missing parent
+directory, backslashes eaten from the remote command line, the FFmpeg
+archive's versioned top directory); FFmpeg 9.0.1 is provisioned on win-devops
+from the product pin in `internal/setup/setup.go`. The first win-devops gate
+(855 passed / 12 skipped) struck once on `TestExportReusesCaptionsThatAlreadyFit`
+("The directory is not empty" at TempDir cleanup; green on the isolated
+retry): the canvas export tests awaited only the export job while the child
+render it queues still wrote into the workspace — fixed in 3ed45a0 by
+`awaitQuiet` in all four canvas tests plus a `testServer` cleanup that
+cancels and drains every live queue job before DB close and TempDir removal,
+failing the test by name when one forgets. Verification for the night: the
+eight content commits are on main and pushed to origin; final fast gates
+PASS on the committed tree — win-devops 856 passed / 12 skipped, no strike
+(idle 14 MB / 0 ms of 5000 ms; `.gotmp/ci-remote/win-devops-20270101-002547.log`)
+and kylin 876 passed / 22 skipped with the race subset refused by the kernel
+and named (idle 11 MB / 0 ms; `kylin-20270101-002548.log`). Named limits
+carried in D22: no cargo on either node and no gcc on win-devops, so the Rust
+leg and `-race` run on no node today.
+
+Session #38 (night 2026-10-18) was interrupted before its commit and wrote no
+paragraph — its tree landed as 2a8d847 and e6d63be, and this paragraph is
+reconstructed from those commits and D21, not from a session that wrote it.
+What it landed: cancellation now reaches through the Linux sandbox wraps
+(children start as their own process-group leader; cancellation enumerates
+descendants from /proc and SIGKILLs each directly, because group signals
+resolve per PID namespace and `unshare --kill-child` is inert), and the
+filesystem half ships as bwrap write containment — `resource.ffmpeg_sandbox:
+"fs"` (or `"net+fs"`): the whole filesystem read-only, the workspace bound
+back read-write, a fresh `/tmp`, a device and proc tree, inside an
+unprivileged user namespace. The posture says the honest weak sentence (the
+child still reads what the user reads; imports are by reference, so read
+confinement stays an open ROADMAP decision, not a flag); a missing or
+refusing bwrap steps the half aside and quotes the refusal while net and the
+cap stay armed. Measured in the privileged container rig (bubblewrap 0.8.0):
+`/usr` read-only to the child, the workspace writable, outside reads work,
+the host's `/tmp` masked, renders through the wrap byte-identical, and
+cancellation arrives.
 
 Session #37 (night 2026-10-12/13) landed the child sandbox's container rung — its
 network half, as D20. The discovery pass read the two remaining ROADMAP checkboxes
@@ -3227,13 +3302,16 @@ manual re-run.
   tooling, session #11 streaming/heartbeats) — details in CHANGELOG, all
   pushed
 - Branch: main
-- CI: local gate (scripts/ci-local.ps1 → check.ps1 fast) is the acceptance
-  entry; a remote CI node re-runs the same gate after every milestone. Since
-  session #14 the remote leg must include a node on the *other* platform
-  (`scripts/check.sh full` on Linux against a clean `git archive` snapshot):
-  a node sharing the dev box's OS re-verifies the machine, not the
-  cross-platform claim, and that is how eight red Linux tests survived twelve
-  sessions.
+- CI: `scripts/ci-remote.sh <win-devops|kylin> fast` (D22) — the working tree
+  (uncommitted edits included) is tarred over key-only SSH to a node, the
+  repository's own gate runs there and the log comes back whole; the laptop
+  does not carry the gate. `full` adds race, cross-compile, Rust and the
+  vulnerability scans on nodes that have the toolchains (today neither node
+  has cargo; win-devops has no gcc, Kylin's kernel refuses TSan — so `-race`
+  and the Rust leg run on no node, named in the verdict). The remote leg must
+  still include the other platform (kylin = aarch64 Linux): a node sharing
+  the dev box's OS re-verifies the machine, not the cross-platform claim, and
+  that is how eight red Linux tests survived twelve sessions.
 
 ## Working Architecture
 
