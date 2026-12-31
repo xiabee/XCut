@@ -66,7 +66,6 @@ func TestExportSaysWhenTheCaptionsBelongToAnotherFrame(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("export: %d %v", rec.Code, out)
 	}
-	defer do(t, s, "POST", "/api/v1/jobs/"+out["job_id"].(string)+"/cancel", "")
 
 	st := stepOf(t, out, "subtitles")
 	if st["action"] != "reuse" {
@@ -91,6 +90,9 @@ func TestExportSaysWhenTheCaptionsBelongToAnotherFrame(t *testing.T) {
 	if got := declaredFrame(t, path); got != "1280x720" {
 		t.Errorf("the file the tap could not restyle was rewritten as %s", got)
 	}
+	// The tap's succeeded row is not the end of its work: the child render it
+	// queued is still encoding into this test's workspace.
+	awaitQuiet(t, s, pid)
 }
 
 // TestExportRestylesCaptionsForTheReelsOwnFrame: with a sidecar the mismatch is
@@ -122,6 +124,7 @@ func TestExportRestylesCaptionsForTheReelsOwnFrame(t *testing.T) {
 	if got := declaredFrame(t, path); got != "1080x1920" {
 		t.Errorf("the tap promised the reel's own frame and left %s", got)
 	}
+	awaitQuiet(t, s, pid)
 }
 
 // TestExportReusesCaptionsThatAlreadyFit is the other direction: a rule that
@@ -152,6 +155,10 @@ func TestExportReusesCaptionsThatAlreadyFit(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Error("a caption file that already fits was rewritten by the tap")
 	}
+	// The strike of the win-devops gate on 2027-01-01: this test returned on
+	// the export job's terminal row while its child render still wrote into
+	// the TempDir, and RemoveAll answered "The directory is not empty".
+	awaitQuiet(t, s, pid)
 }
 
 // TestExportSilentAboutASubtitleFileThatClaimsNoFrame: an SRT carries no
@@ -173,9 +180,11 @@ func TestExportSilentAboutASubtitleFileThatClaimsNoFrame(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("export: %d %v", rec.Code, out)
 	}
-	defer do(t, s, "POST", "/api/v1/jobs/"+out["job_id"].(string)+"/cancel", "")
 
 	if got := fmt.Sprint(stepOf(t, out, "subtitles")["reason"]); got != pipeline.ExportReuseSubtitles {
 		t.Errorf("an artifact that claims no frame was reported as a mismatch: %q", got)
 	}
+	// Cancel what the tap started and wait for the rows to go terminal: the
+	// tap's own goroutine and its child render both write into the workspace.
+	awaitQuiet(t, s, pid)
 }

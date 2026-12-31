@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xiabee/XCut/internal/config"
 	"github.com/xiabee/XCut/internal/pipeline"
@@ -51,7 +52,50 @@ func testServer(t *testing.T) *Server {
 		Pipe: pipeline.NewDeps(context.Background(), db, ws, cfg, logger),
 	}
 	srv.Pipe.TimelineWriteLock = &srv.TimelineMu
+	// The safety net under testing's TempDir cleanup: a job still writing into
+	// this server's workspace when the test returns makes RemoveAll fail with
+	// "The directory is not empty" — and the child render an export tap queues
+	// outlives the export job the test awaited (the win-devops gate's
+	// TestExportReusesCaptionsThatAlreadyFit strike, 2027-01-01: 855 passed,
+	// 12 skipped, the struck test green on its isolated retry). Cancel every
+	// job still queued or running and wait until the rows are terminal: a test
+	// that forgot its own awaitQuiet is stopped here by name instead of
+	// flaking whichever gate is slowest today.
+	t.Cleanup(func() { stopActiveJobs(t, srv) })
 	return srv
+}
+
+// stopActiveJobs cancels and drains every job this server's queue is running,
+// failing the test by name if one refuses to stop — the failure a TempDir
+// cleanup would otherwise report as a nameless unlink error. A queued/running
+// row the queue holds no cancel handle for was seeded as a fixture (a test
+// writing a row by hand to collide with it) and has no goroutine to wait on;
+// only the jobs Cancel actually reached are waited for.
+func stopActiveJobs(t *testing.T, s *Server) {
+	t.Helper()
+	ctx := context.Background()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		jobs, err := s.DB.ListJobs(ctx, "")
+		if err != nil {
+			t.Errorf("test cleanup could not list jobs: %v", err)
+			return
+		}
+		live := 0
+		for _, j := range jobs {
+			if (j.Status == "queued" || j.Status == "running") && s.Pipe.Queue.Cancel(j.ID) {
+				live++
+			}
+		}
+		if live == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("test ended with %d job(s) still active after 30s of cancellation — the TempDir cleanup would race their writes", live)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func do(t *testing.T, s *Server, method, path, body string) (*httptest.ResponseRecorder, map[string]any) {
