@@ -52,8 +52,10 @@ type Options struct {
 	// pipeline sets it to the original asset whenever path is a generated
 	// proxy: the proxy's audio is 96k AAC, which softens the transients onset
 	// detection is built on and shifts absolute RMS levels, while decoding
-	// audio from the source is cheap (0.12-0.18 s per 60 s of audio,
-	// PERFORMANCE.md). Empty = path itself (an unproxied analysis or a test).
+	// audio from the source is cheap — measured 0.205-0.238 s per 60 s from a
+	// 720p original against 0.185-0.191 s from its 360p proxy (+0.02 s; the
+	// 2027-01-01 row of PERFORMANCE.md). Empty = path itself (an unproxied
+	// analysis or a test).
 	AudioPath string
 	// CallTimeout bounds each individual analyzer execution (an ffmpeg
 	// process that hangs must not pin a worker slot forever). 0 disables

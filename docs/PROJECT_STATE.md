@@ -3,12 +3,53 @@
 > The single source of truth for "what actually works right now".
 > A future agent reading only this file should know the real state.
 
-Updated: 2027-01-01 00:35 +0800 — session #39's paragraph below is the state
-that holds now; session #38's follows it (reconstructed from the commits that
-landed its interrupted tree, since that night never wrote one), then #37's.
+Updated: 2027-01-01 00:58 +0800 — session #40's paragraph below is the state
+that holds now; session #39's follows it, then #38's (reconstructed from the
+commits that landed its interrupted tree, since that night never wrote one),
+then #37's.
 This section is a session log, read oldest first: the state that holds now is
 the last paragraph before `Verification for the night: …` in the newest
 session paragraph.
+
+Session #40 (2027-01-01 00:40, the continuation of the same night after #39
+pushed) took the first two items of the frontend/accuracy pass: what the
+analyzers actually measure, and what the timeline editor knows about its own
+working copy. Audio analysis no longer measures the proxy's lossy track
+(73cb565): `pipeline.analysisInputBase` built a low-res proxy (`libx264
+crf 23` plus an **AAC 96 kbps** track) and handed that one file to every
+analyzer, so RMS and onset read the re-encode instead of the user's audio —
+quiet passages smeared, transients rounded, onset boundaries off by the AAC
+frame size. `analysis.Options` gains `AudioPath`; `AudioAnalyzer`,
+`AudioOnsetAnalyzer` and `RustAudioAnalyzer` decode `audioInput(opts, path)`
+(the original when the pipeline supplied it, `path` otherwise) while
+frame-diff and player-presence keep the proxy; the three versions bump 1→2
+so cached proxy results recompute, with no new cache-key field.
+`TestAudioAnalyzersDecodeTheSuppliedAudioSource` measures a loud original
+beside a silent AAC proxy (loud RMS peak −29.3 dBFS, above −50 and ≥30 dB
+over the control arm; ≥4 onsets against 0) and
+`TestProxyAnalysisTakesAudioFromTheOriginal` pins the wiring both ways; the
+new PERFORMANCE row prices the choice at 60 s of audio: 0.205–0.238 s from
+the 720p original against 0.185–0.191 s from its 360p proxy (+0.02 s) —
+written after the first gate, to replace an unmeasured range the comment had
+cited. The editor now knows an unsaved document from a loaded one (7cc496d):
+`savedSig` + `isDirty()`, Save disabled on a freshly loaded timeline and a
+status line ("unsaved changes — Ctrl+Z to undo"), a pre-edit snapshot at
+every mutation (the trim's captured at pointerdown, before the first
+pointermove), undo capped at 50 and reset on every load/save, Ctrl/Cmd+Z and
+Shift+Ctrl/Cmd+Z / Ctrl/Cmd+Y, restore through `relayoutClips` so the strip
+previews the layout the save will write, a confirm on switching projects
+while dirty and a `beforeunload` guard — pinned by
+`TestTimelineEditsAreDirtyUndoableAndGuarded`
+(`TestTheStripPreviewsTheSaveLayout`'s call count moved 4→5 for the restore
+path) and both new sentences in i18n.js behind the drift gates. The changelog
+is b3371f6. Verification for the night: fast gates on the committed tree
+73cb565..b3371f6 — win-devops PASS **860 passed / 12 skipped**, no strike,
+idle 14 MB / 0 ms of 5,000 ms; kylin PASS **880 passed / 22 skipped**, race
+subset refused by the kernel and named (`tsan-vma`), idle 11 MB / 0 ms; both
++4 against #39's 856 / 876, exactly the new tests — logs
+`.gotmp/ci-remote/win-devops-20270101-004248.log` and
+`kylin-20270101-004249.log`; no scratch directory or lock left on either
+node; all commits pushed to origin/main.
 
 Session #39 (night 2026-12-31 → 2027-01-01) finished the tree night #38 left
 and moved CI off the retired control plane. Its first act was landing D21's
