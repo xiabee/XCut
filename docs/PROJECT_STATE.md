@@ -3,13 +3,54 @@
 > The single source of truth for "what actually works right now".
 > A future agent reading only this file should know the real state.
 
-Updated: 2027-01-01 01:15 +0800 — session #41's paragraph below is the state
-that holds now; session #40's follows it, then #39's, then #38's
+Updated: 2027-01-01 09:40 +0800 — session #42's paragraph below is the state
+that holds now; session #41's follows it, then #40's, then #39's, then #38's
 (reconstructed from the commits that landed its interrupted tree, since that
 night never wrote one), then #37's.
 This section is a session log, read oldest first: the state that holds now is
 the last paragraph before `Verification for the night: …` in the newest
 session paragraph.
+
+Session #42 (2027-01-01 09:30, the continuation after #41 pushed) closed the
+last open ROADMAP code item: the one-click FFmpeg installer is no longer
+Windows-only. `setup.PlatformPin` maps windows/amd64 to the Gyan.dev zip
+(unchanged) and linux/amd64 + linux/arm64 to BtbN FFmpeg-Builds GPL tarballs,
+and `extractArchive` follows the archive shape the pin's URL names: `.zip`
+keeps `extractTools`; `.tar.xz` runs GNU tar as an argv-only child under a
+10-minute timeout (`--force-local`, working dir the staging dir, archive named
+relative to it, only `<root>/bin/ffmpeg` and `<root>/bin/ffprobe` named,
+`--no-same-owner --no-same-permissions`), then installs each with `.partial` +
+rename and an explicit 0755 mode. `Start` refuses only platforms with no pinned
+artifact (message names the platform and the package manager);
+`Installer.GOOS/GOARCH` is the test seam so the refusal is exercised on every
+host. Target stays `<exe>/bin`, which `config.NeighborBin` and
+`media.ResolveTools` already probe live on every platform; the UI
+warning/tooltip are platform-neutral (`ffmpeg.exe`/`xcut.exe`/Gyan-only copy
+replaced, i18n keys updated) (a2bd43b). Verifying the Linux pin exposed a
+stale-URL defect nobody had seen: the gate script's daily tag
+`autobuild-2026-09-20-13-11` answers 404 because upstream moved to
+`FFmpeg-Builds/FFmpeg-Builds` and prunes daily autobuilds (the release list
+keeps recent days plus one release per month-end back to 2025-01); the pin
+was repinned in both `scripts/fetch-stock-ffmpeg.sh` and the product map to
+the month-end tag `autobuild-2026-12-31-12-43` (FFmpeg
+`n9.1-70-g8012bd6348`, arm64 54,422,344 B / x64 65,142,508 B), using the
+SHA256 the GitHub release API now publishes per asset (`digest`), with a drift
+test holding script and product pins together. Measured on the Kylin aarch64
+host: both tarballs fetched at the pinned byte counts and SHA256s, the
+installer's exact tar command extracted only the two members (arm64 ffmpeg
+137,244,656 B / ffprobe 136,982,256 B; x64 180,341,488 B / 180,091,568 B, mode
+0755) and the arm64 pair answered `n9.1-70-g8012bd6348-20261231` with `xfade`
+present. New tests in `internal/setup/linux_test.go` (platform matrix,
+pin-vs-script drift, URL-shape dispatch, tar layout/escape/missing-tool,
+`.tar.xz` round trip, tar installer happy path, unknown-archive refusal); the
+refusal tests no longer skip on Windows and the installer tests no longer skip
+on Linux — +8 tests total on both gates (docs d1ef495, this commit the state).
+Verification for the night: fast gates on the tree d1ef495 — win-devops PASS
+**873 passed / 10 skipped**, idle 18 MB / 0 ms of 5,000 ms; kylin PASS **898
+passed / 15 skipped**, race subset refused by the kernel and named
+(`tsan-vma`), idle 16 MB / 0 ms; no scratch directory or lock left on either
+node; logs `.gotmp/ci-remote/win-devops-20270101-093307.log` and
+`kylin-20270101-093308.log`; all commits pushed to origin/main.
 
 Session #41 (2027-01-01 01:00, after #40 pushed) swept the known-issue list
 against the code and landed the three remaining code-shaped items beside it.
