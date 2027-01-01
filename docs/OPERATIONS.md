@@ -167,14 +167,18 @@ before the restart returned 200 for `/api/v1/projects`, and the same id
 returned 401 after it.
 See DECISIONS.md D12 (rotation) and D14 (sessions).
 
-## Verifying on ARM64 **pinned 2026-09-23**
+## Verifying on ARM64 **pinned 2026-09-23, repinned 2027-01-01**
 
 The distro FFmpeg on Kylin V10 SP1 cannot run this project's test suite (the two rows
 in the table below), so an ARM64 verification is run against a stock build that the
 repository pins: `sh scripts/fetch-stock-ffmpeg.sh arm64 [destdir]` downloads the
-FFmpeg 9.0.2 `linuxarm64-gpl` tarball from the immutable release tag
-`autobuild-2026-09-20-13-11`, checks its size and SHA256, refuses a mismatch, checks
-the `xfade` filter is present, and prints the `bin` directory.
+FFmpeg 9.1 `linuxarm64-gpl` tarball from the month-end release tag
+`autobuild-2026-12-31-12-43` (`FFmpeg-Builds/FFmpeg-Builds`), checks its size and
+SHA256, refuses a mismatch, checks the `xfade` filter is present, and prints the `bin`
+directory. The previous pin was a daily autobuild tag (`autobuild-2026-09-20-13-11`):
+BtbN prunes daily autobuilds, it answered 404 on 2027-01-01, and the pin moved to the
+month-end release the upstream keeps (session #42, D23). The same pinned artifact is
+what the product's one-click FFmpeg installer fetches on Linux/amd64 and Linux/arm64.
 
 ```sh
 sh scripts/verify-arm64.sh        # fetches the pin, injects it, proves it reached the tests
@@ -214,7 +218,10 @@ ln -sf /opt/arm64-ffmpeg/<pin-dir>/bin/ff{mpeg,probe} /usr/local/bin/
 
 First dispatch after the install: the plain suite ran `788 passed / 21 skipped` where the
 same run had been a loud product refusal ("this ffprobe build writes decoder-plugin logs
-to stdout and corrupts its own JSON output") minutes earlier.
+to stdout and corrupts its own JSON output") minutes earlier. The node's extraction is
+still the 9.0.2 pin from 2026-10-02; after the 2027-01-01 repin a fresh
+`fetch-stock-ffmpeg.sh arm64 /opt/arm64-ffmpeg` creates a new `<pin-dir>`, so point the
+two `/usr/local/bin` symlinks at it (the old directory can stay beside it).
 
 What that verifies, and what it does not: the whole suite passes on aarch64 against
 the pinned build, which is more than the distro build ever allowed (15+ tests failed
@@ -223,9 +230,10 @@ reports `unsupported VMA range` before any test executes — so ARM64 is verifie
 without the race detector, and the race coverage for this project stays on the Linux
 x86 full leg and on the `-race` subset the fast gate runs on a dev box that has a C
 toolchain. The script reports that refusal as a line (`tsan_refused_lines`) rather than
-as a green step; `--skip-race` omits the attempt. The digest in the script is not
-publisher-signed (GitHub exposes no digest for the asset); it is what two independent
-fetches of that tag agreed on, recorded where it can be read.
+as a green step; `--skip-race` omits the attempt. Since 2027-01-01 the digest is the
+`sha256:` value the GitHub release API publishes for the asset (`digest` field), and
+the fetched bytes are re-hashed against it; the earlier note that GitHub exposed no
+digest is superseded (D23).
 
 ## What bounds a runaway FFmpeg child **measured 2026-09-23**
 
@@ -309,7 +317,7 @@ that cannot create user namespaces themselves.
 | `429` | That peer presented a bad credential 20 times in 5 minutes (a request with no credential at all is not charged). Wait out the window, or fix the client that is retrying with a bad token. |
 | `403` | A remote peer appeared while the server had no token configured — the server is telling you it will not serve unauthenticated remote traffic. |
 | UI works, `curl` 401 | Expected: the browser is riding a session cookie; `curl` must send the bearer token or the `X-Cut-Session` header. |
-| Import fails on Kylin V10 with "cannot parse probe output" | The vendor FFmpeg writes decoder-plugin logs into ffprobe's stdout. Point `XCUT_FFPROBE`/`XCUT_FFMPEG` at a stock build. The product refuses rather than repairing, because a heuristic filter recovers a *parseable but wrong* document (D13). |
+| Import fails on Kylin V10 with "cannot parse probe output" | The vendor FFmpeg writes decoder-plugin logs into ffprobe's stdout. Point `XCUT_FFPROBE`/`XCUT_FFMPEG` at a stock build, or use the in-app one-click FFmpeg install (linux/amd64, linux/arm64 — it pins the same BtbN stock build into `<exe>/bin`). The product refuses rather than repairing, because a heuristic filter recovers a *parseable but wrong* document (D13). |
 | Render fails with "this FFmpeg build does not include the 'xfade' filter" | A trimmed distro build, not a broken project: Kylin V10 SP1's FFmpeg 4.2.2 has no `xfade` (measured in session #15's ARM64 run). Use `generic_highlight` (no transitions) or install a full build. |
 | `doctor` says FFmpeg missing but the app finds it | Different shells, different PATH. `xcut doctor` exits 1 and names the remedy; check the environment the app actually runs in. |
 | FFmpeg dies with an allocation error on a machine that has RAM free | The memory cap is doing its job and is too tight for this render — `xcut doctor`'s `Process sandbox` row names the number. Raise `resource.ffmpeg_max_memory_mb` (measured worst normal child: 566 MB for an xfade render) or set it to `0` for uncapped. On Linux the same symptom can mean the scope never attached: see *What bounds a runaway FFmpeg child*. |

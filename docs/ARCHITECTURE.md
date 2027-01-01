@@ -64,7 +64,7 @@ internal/worker           worker-process client (JSON over stdin/stdout)
 internal/player           person filter: color-signature presence, no AI
 internal/subs             caption/lyric styling and ASS/SRT writers
 internal/eval             measurement harness (`xcut eval`) and its manifest
-internal/setup            pinned one-click FFmpeg installer (opt-in, Windows)
+internal/setup            pinned one-click FFmpeg installer (opt-in; Windows zip, Linux tar.xz)
 internal/brandicon        Windows icon embedding for the desktop builds
 internal/architecture     no production code — static guards for AGENTS.md rules
 internal/xcerr            typed error model

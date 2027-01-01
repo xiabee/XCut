@@ -73,10 +73,20 @@ Living document. Near-term milestones are concrete; far-term is directional.
       retired the dispatch is `scripts/ci-remote.sh kylin fast` (D22; first run
       2026-12-31: 877 passed / 22 skipped, the same `race-subset(tsan-vma)` named —
       and that run is what caught D21's mount-order defect on this box's bwrap 0.4.0).
-- [ ] FFmpeg component install off Windows: the pinned one-click installer is
-      Windows-only, so a Kylin/ARM64 box needs a manual `XCUT_FFMPEG`/
-      `XCUT_FFPROBE` — proven to work, unproven as product UX. Deciding this
-      also decides the packaged-vs-stock FFmpeg question (D13).
+- [x] FFmpeg component install off Windows (session #42): the pinned one-click
+      installer now covers linux/amd64 and linux/arm64 beside windows/amd64 — the
+      Linux pins are the same BtbN FFmpeg-Builds tarballs the Kylin gate fetches
+      (`scripts/fetch-stock-ffmpeg.sh`, kept in step by a test), unpacked by GNU
+      tar (only `<root>/bin/ffmpeg` and `ffprobe` named, staged, `.partial` +
+      rename, mode 0755) into `<exe>/bin`, which
+      `config.NeighborBin`/`media.ResolveTools` already probe live on every
+      platform. Hosts with no pinned artifact (darwin, windows/arm64, other
+      arches) still refuse with the package-manager remedy. This also settles
+      D13's packaged-vs-stock question: the installer fetches the pinned stock
+      build, never the distro package. While verifying the pin, the old daily
+      autobuild tag `autobuild-2026-09-20-13-11` was found pruned upstream (404):
+      repinned to the month-end tag `autobuild-2026-12-31-12-43` (FFmpeg 9.1) in
+      both the product pins and the fetch script (D23).
 
 ## Phase 3 — Rust worker & vertical depth
 

@@ -49,16 +49,20 @@
   `xcut-...-setup.exe /CURRENTUSER /VERYSILENT /DIR=D:\XCut`
   （不给作用域时安装器会让你在"仅当前用户/所有用户"之间选，脚本会卡在那一步）；
 - **Windows 免安装 zip**（含 QUICKSTART.txt）—— 解压后双击 `xcut.exe`；
-- Linux/macOS 下载对应平台的静态二进制。Linux 侧 FFmpeg 需自行安装
-  （一键安装目前只覆盖 Windows）。**银河麒麟 V10 SP1 注意**：该机自带的
-  FFmpeg 会把海思 OMX 解码插件日志写到 stdout，污染 ffprobe 的 JSON 输出，
-  导致导入失败；把 `XCUT_FFMPEG` / `XCUT_FFPROBE` 指向一个标准构建即可，
-  已在真机验证全链路（导入→分析→时间线→渲染）通过。该机 4.2.2 构建还
-  **不含 `xfade` 滤镜**，所以 `generic_xfade` 风格在它上面渲染不了——换
-  `generic_highlight` 或装完整构建（渲染失败信息里就是这么说的）。
+- Linux/macOS 下载对应平台的静态二进制。Linux（amd64/arm64）缺少 FFmpeg 时，
+  界面同样提供**一键安装**：下载仓库固定的 BtbN 标准构建（tar.xz，校验大小与
+  SHA256）并把 `ffmpeg` / `ffprobe` 放到可执行文件旁的 `bin/` 目录；也可以
+  用系统包管理器安装后设置 `XCUT_FFMPEG` / `XCUT_FFPROBE`。**银河麒麟
+  V10 SP1 注意**：该机自带的 FFmpeg 会把海思 OMX 解码插件日志写到 stdout，
+  污染 ffprobe 的 JSON 输出，导致导入失败——用一键安装换标准构建，或把
+  `XCUT_FFMPEG` / `XCUT_FFPROBE` 指向一个标准构建，已在真机验证全链路
+  （导入→分析→时间线→渲染）通过。该机 4.2.2 构建还**不含 `xfade` 滤镜**，
+  所以 `generic_xfade` 风格在它上面渲染不了——换 `generic_highlight` 或装
+  完整构建（渲染失败信息里就是这么说的）。
 
 首次启动会自动检测环境：若缺少 FFmpeg，界面顶栏提供**一键安装**
-（官方构建，经校验和验证后装到 exe 旁的 bin 目录，不会静默捆绑）。
+（固定来源的标准构建——Windows 为 Gyan.dev，Linux 为 BtbN——经校验和验证后
+装到可执行文件旁的 bin 目录，不会静默捆绑）。
 AI 字幕等能力由你自行配置本地后端（设置 `workers.ai_bin` 或把
 `xcut-ai` 放到 PATH），应用只提供接口、绝不自行下载模型。
 

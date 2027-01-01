@@ -761,3 +761,55 @@ laptop remains possible and remains a self-run channel — label it so, never
 as a gate result. A gate record is a log file on the laptop, not a signed
 acceptance row in a database: if an acceptance ledger is wanted again, it is
 a separate decision.
+
+## D23: the one-click FFmpeg install covers Linux on the gate's own pinned stock build — and the pin moves to a month-end tag
+
+Context: the component installer was Windows-only since session #13 (`Start` refused off
+Windows with "use your system package manager"), so a Kylin/ARM64 box had no in-product
+remedy for the distro FFmpeg that cannot drive XCut (D13). ROADMAP named this the last open
+code item, and deciding it also settles D13's packaged-vs-stock question: the installer
+installs the pinned stock build, never the distro package. The gate already pins the
+artifact the product needed — `scripts/fetch-stock-ffmpeg.sh` — but checking that pin on
+2027-01-01 found its URL answering 404: the upstream repository had moved
+(`BtbN/FFmpeg-Builds` → `FFmpeg-Builds/FFmpeg-Builds`) and, more importantly, BtbN prunes
+daily autobuilds. The release list keeps only recent days plus one release per month-end
+back to 2025-01, so the old daily tag `autobuild-2026-09-20-13-11` is gone and the "assets
+do not move" premise in that script's comment was false. The GitHub release API now also
+publishes a `digest` field per asset (`sha256:…`), which earlier notes said it did not.
+
+Decision (2027-01-01, session #42):
+- `PlatformPin(goos, goarch)` maps windows/amd64 to the Gyan.dev zip (unchanged,
+  `FFmpegPin`) and linux/amd64 + linux/arm64 to two BtbN `.tar.xz` pins on the month-end
+  tag `autobuild-2026-12-31-12-43` (FFmpeg `n9.1-70-g8012bd6348`, GPL builds). URL, size
+  and SHA256 are the values the GitHub release API publishes and the fetched bytes were
+  verified against; a test fails if the product pins and `scripts/fetch-stock-ffmpeg.sh`
+  drift (the script was repinned to the same artifact).
+- The extractor follows the archive shape the pin's URL names: `.zip` keeps `extractTools`;
+  `.tar`/`.tar.xz` runs GNU tar as a direct argv child under `extractTimeout` (no shell,
+  `--force-local`, working dir the staging directory, archive named relative to it so a
+  Windows drive letter is never read as a remote host), naming only `<root>/bin/ffmpeg`
+  and `<root>/bin/ffprobe` so the vendor's ffplay/docs/headers are never unpacked, then
+  copies each into the target through `.partial` + rename with an explicit 0755 mode.
+  Unknown archive shapes are refused at `Start`, before any download.
+- `Start` refuses only platforms with no pinned artifact and names the platform plus the
+  package-manager remedy. `Installer.GOOS/GOARCH` are the seam that lets every gate host
+  exercise the refusal rather than only a host that happens to be unsupported.
+- Target stays `<exe dir>/bin`, which `config.NeighborBin` and `media.ResolveTools` already
+  probe platform-agnostically, so an installed Linux pair is found live on the next poll.
+
+Consequences: Linux (amd64/arm64) gets the same one-click flow and UI as Windows; the UI
+copy no longer says `.exe` or names one vendor, and the installer is no longer refused at
+the HTTP layer on Linux (an unsupported platform still maps to 415). On Linux extraction
+depends on the system GNU tar with xz support; absent, the install fails honestly naming
+tar/xz and the package manager. A system-wide install whose exe directory is not writable
+still fails at the directory step; the package manager or `XCUT_FFMPEG`/`XCUT_FFPROBE`
+remain the documented alternatives. Cost per install: a 54 MB (arm64) / 65 MB (amd64)
+download, then the two staged tools (~274 MB total) are copied into place; the scratch
+archive is removed before `done` is published. Measured on the Kylin aarch64 host
+(2027-01-01): both pinned tarballs fetched at the recorded byte counts and SHA256s (the
+API digests), the installer's exact tar command extracted only the two members (arm64
+ffmpeg 137,244,656 B / ffprobe 136,982,256 B; x64 180,341,488 B / 180,091,568 B, mode
+0755), and the arm64 pair answered `ffmpeg version n9.1-70-g8012bd6348-20261231` /
+`ffprobe version n9.1-70-g8012bd6348-20261231` with the `xfade` filter present. The run
+first failed this night's own pin check with the old 9.0.2 URL's 404 — the reason the tag
+rule is now part of the record: pin a month-end BtbN tag, not a daily one.

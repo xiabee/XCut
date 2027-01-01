@@ -6,6 +6,24 @@ sections are tagged; anything above the newest one is unreleased.
 ## [Unreleased] — after v0.1.9-alpha
 
 ### Added
+- **The one-click FFmpeg install now covers Linux (amd64 and arm64), not just
+  Windows** (D23). `PlatformPin` resolves windows/amd64 to the existing
+  Gyan.dev zip and linux/amd64 + linux/arm64 to pinned BtbN FFmpeg-Builds
+  `.tar.xz` tarballs — the same artifacts `scripts/fetch-stock-ffmpeg.sh`
+  fetches for the Kylin gate, with a test failing if the two pins drift. The
+  extractor follows the archive shape the pin names: Linux tarballs go through
+  GNU tar as a direct argv child (`--force-local`, only `<root>/bin/ffmpeg`
+  and `<root>/bin/ffprobe` named, bounded by a 10-minute timeout, extracted
+  into a staging dir and then installed through `.partial` + rename with mode
+  0755), so the vendor's ffplay/docs/headers are never unpacked. The installed
+  pair lands in `<exe>/bin`, which `config.NeighborBin` and
+  `media.ResolveTools` already probe on every platform. Platforms with no
+  pinned artifact (darwin, windows/arm64, other Linux arches) still refuse
+  with 415 and a message naming the platform and the package manager; the
+  warning and tooltip copy is platform-neutral instead of saying "ffmpeg.exe".
+  Tests: platform matrix, pin-vs-script drift, URL-shape dispatch, tar
+  layout/escape/missing-tool cases, a `.tar.xz` round trip that runs on the
+  Linux gate, and a tar installer happy path beside the existing zip ones.
 - **The timeline editor tracks unsaved changes, undoes/redoes, and guards the
   way out.** The working copy is compared against the document last loaded
   from or saved to the server (`savedSig` / `isDirty()`): "Save changes" is
@@ -145,6 +163,14 @@ sections are tagged; anything above the newest one is unreleased.
   and the one a browser check would have had to catch by eye.
 
 ### Fixed
+- **The pinned stock FFmpeg URLs no longer 404.** Upstream moved
+  `BtbN/FFmpeg-Builds` to `FFmpeg-Builds/FFmpeg-Builds` and prunes daily
+  autobuild releases — the previous tag `autobuild-2026-09-20-13-11` answered
+  404 on 2027-01-01, so `scripts/fetch-stock-ffmpeg.sh` and the new product
+  Linux pins now point at the month-end tag `autobuild-2026-12-31-12-43`
+  (FFmpeg 9.1; arm64 54,422,344 B, x64 65,142,508 B) with the SHA256 the
+  GitHub release API publishes for each asset, verified against the fetched
+  bytes on the Kylin aarch64 host (D23).
 - **The clip preview stays inside the clip and plays at its speed.** The
   editor's per-clip preview element plays the source file, and nothing stopped
   it at the clip's out point: after `source_end` it kept playing footage the

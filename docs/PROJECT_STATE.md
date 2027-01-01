@@ -3935,11 +3935,14 @@ every leg (the fast gate included)
   session #14 on real hardware): its Hisilicon OMX decoder plugin logs to
   stdout while ffprobe writes JSON there, interleaving *inside* lines. XCut
   refuses with a message naming the build and the way out
-  (`XCUT_FFPROBE`/`XCUT_FFMPEG` at a stock build — proven to make the whole
+  (  `XCUT_FFPROBE`/`XCUT_FFMPEG` at a stock build — proven to make the whole
   chain work on that machine). No CLI flag avoids it (`-loglevel quiet`
   changes the byte count by zero; `-out_filename` is unsupported; the
   `-show_entries` form still opens the decoder), and filtering the buffer is
-  rejected on evidence, not taste: see DECISIONS D13.
+  rejected on evidence, not taste: see DECISIONS D13. Since session #42 the
+  shipped binary's one-click FFmpeg install covers linux/amd64 and linux/arm64
+  with the same pinned BtbN stock build (D23); the env overrides remain the
+  manual route.
 - **The same machine's FFmpeg also lacks the `xfade` filter** (session #15,
   found by running the full suite there rather than `doctor`): 4.2.2 built
   without it, so `generic_xfade` cannot render with the distro binary. The
@@ -4051,10 +4054,11 @@ every leg (the fast gate included)
    leg that can compile them. Two further entries left the list at `237c051`/`d1bb82d`:
    `media.firstLine`, reached only when systemd refuses, and `errResponseTooLarge.Error()`,
    which could not run because the refusal dropped the cause that would print it. The sweep
-   now reads 24 entries, and what is left of this item is `setup.*` — Windows-only by
-   construction (GOOS guards on the cases that touch the installer layout), and covered
-   by the setup package's own 23 tests on every Windows gate; nothing left here is
-   untested code on a leg that can run it.
+   now reads 24 entries. The last entry, `setup.*`, closed on both platforms in session
+   #42: the installer now runs against pinned artifacts for Windows/amd64 and Linux
+   amd64/arm64, the refusal tests use the `GOOS`/`GOARCH` seam instead of a host
+   condition, and the tar extraction leg runs on the Linux gate (skipped only where no
+   GNU tar is on PATH); nothing left here is untested code on a leg that can run it.
 
 2. Real-footage evaluation — **one match is done, and that is the limit of what
    can be concluded.** 43 rallies were derived from the burned-in scoreboard and

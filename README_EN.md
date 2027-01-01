@@ -49,10 +49,14 @@ Grab from [**Releases**](https://github.com/xiabee/XCut/releases):
   the installer asks "just me / all users" first, which blocks a script);
 - **portable Windows zip** (includes a QUICKSTART.txt) — unzip,
   double-click `xcut.exe`;
-- static Linux binaries for amd64/arm64. Install FFmpeg yourself on Linux
-  (the one-click installer covers Windows only). **Kylin V10 SP1 note:** its
-  packaged FFmpeg writes Hisilicon OMX decoder-plugin logs to stdout, which
-  corrupts ffprobe's JSON and makes import fail — point `XCUT_FFMPEG` /
+- static Linux binaries for amd64/arm64. On Linux (amd64/arm64) a missing
+  FFmpeg gets the same **one-click install**: it fetches the repository's
+  pinned BtbN stock build (tar.xz, size and SHA256 checked) and lands
+  `ffmpeg` / `ffprobe` in the `bin/` directory beside the executable; a
+  package-manager install with `XCUT_FFMPEG` / `XCUT_FFPROBE` also works.
+  **Kylin V10 SP1 note:** its packaged FFmpeg writes Hisilicon OMX
+  decoder-plugin logs to stdout, which corrupts ffprobe's JSON and makes
+  import fail — use the one-click install or point `XCUT_FFMPEG` /
   `XCUT_FFPROBE` at a stock build and the full chain works (verified on real
   hardware: import → analyze → timeline → render). That 4.2.2 build also
   **lacks the `xfade` filter**, so the `generic_xfade` style cannot render with
@@ -60,8 +64,9 @@ Grab from [**Releases**](https://github.com/xiabee/XCut/releases):
   exactly that).
 
 First launch detects your environment: if FFmpeg is missing, a bar at
-the top offers a **one-click install** (official build, checksum-verified,
-landed next to the exe — never bundled, never silent). AI features such
+the top offers a **one-click install** (a pinned stock build — Gyan.dev on
+Windows, BtbN on Linux — checksum-verified, landed next to the executable —
+never bundled, never silent). AI features such
 as subtitles expect a local backend you configure yourself (set
 `workers.ai_bin` or put `xcut-ai` on PATH) — the app provides the
 interface and never downloads models on its own.
