@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -34,10 +35,10 @@ type Pin struct {
 	Bytes  int64
 }
 
-// FFmpegPin is the pinned FFmpeg source: Gyan.dev's official essentials
-// build, published on GitHub releases (stable per-tag URLs). URL, size and
-// SHA256 are pinned here so a compromised mirror or a moved artifact fails
-// loudly instead of installing something else. Bumping the pin is a code
+// FFmpegPin is the pinned Windows FFmpeg source: Gyan.dev's official
+// essentials build, published on GitHub releases (stable per-tag URLs). URL,
+// size and SHA256 are pinned here so a compromised mirror or a moved artifact
+// fails loudly instead of installing something else. Bumping the pin is a code
 // change on purpose.
 var FFmpegPin = Pin{
 	URL:    "https://github.com/GyanD/codexffmpeg/releases/download/9.0.1/ffmpeg-9.0.1-essentials_build.zip",
@@ -45,8 +46,47 @@ var FFmpegPin = Pin{
 	Bytes:  111253802,
 }
 
+// LinuxFFmpegPins are the pinned stock builds for Linux, per GOARCH: BtbN's
+// FFmpeg-Builds GPL tarballs at a **month-end** autobuild tag. They are the
+// same artifacts scripts/fetch-stock-ffmpeg.sh fetches for the Kylin gate (the
+// vendor FFmpeg on that box cannot drive XCut, D13), and a test keeps the two
+// pins in step. The digest is the sha256 the GitHub release API publishes for
+// the asset and the one the fetched bytes were verified against on 2027-01-01.
+// The tag must be a month-end one: BtbN prunes daily autobuilds (the previous
+// pin `autobuild-2026-09-20-13-11` answered 404 by 2027-01-01); month-end
+// releases are the ones the upstream keeps.
+var LinuxFFmpegPins = map[string]Pin{
+	"arm64": {
+		URL:    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-31-12-43/ffmpeg-n9.1-70-g8012bd6348-linuxarm64-gpl-9.1.tar.xz",
+		SHA256: "90db90eeb38bb8b73bf41649ad4fa115882515e9ae2a7901d6bb6c32da9fdf27",
+		Bytes:  54422344,
+	},
+	"amd64": {
+		URL:    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-31-12-43/ffmpeg-n9.1-70-g8012bd6348-linux64-gpl-9.1.tar.xz",
+		SHA256: "ccf33a202987e869a76ae369baf12e5d98d4f585086f460f8980ce51e51e9943",
+		Bytes:  65142508,
+	},
+}
+
+// PlatformPin returns the pinned FFmpeg build the installer fetches on a
+// platform: windows/amd64 is the Gyan.dev zip, linux/amd64 and linux/arm64 are
+// the BtbN tarballs. ok is false where nothing is pinned — Start refuses there
+// with the package-manager remedy instead of guessing at an artifact.
+func PlatformPin(goos, goarch string) (Pin, bool) {
+	if goos == "windows" && goarch == "amd64" {
+		return FFmpegPin, true
+	}
+	if goos == "linux" {
+		if p, ok := LinuxFFmpegPins[goarch]; ok {
+			return p, true
+		}
+	}
+	return Pin{}, false
+}
+
 const (
 	fetchTimeout     = 30 * time.Minute
+	extractTimeout   = 10 * time.Minute
 	verifyTimeout    = 30 * time.Second
 	progressInterval = 4 << 20 // report every ~4 MiB
 )
@@ -89,13 +129,19 @@ type Verifier func(ffmpegPath, ffprobePath string) error
 // Installer installs FFmpeg into TargetDir. All mutable state is guarded
 // by mu; Start is single-flight, Status is safe for concurrent polling.
 type Installer struct {
-	TargetDir  string  // ffmpeg.exe / ffprobe.exe land here
-	ScratchDir string  // where the downloaded zip lives (removed when done)
+	TargetDir  string  // ffmpeg and ffprobe land here (ffmpeg.exe/ffprobe.exe on Windows)
+	ScratchDir string  // where the downloaded archive lives (removed when done)
 	Fetch      Fetcher // nil: fetch the pin's own URL (the production path)
 	Verify     Verifier
-	// Artifact is the pinned download identity; zero uses FFmpegPin
-	// (tests override it to describe their fake payload).
+	// Artifact is the pinned download identity; zero uses the platform's
+	// pinned build (tests override it to describe their fake payload).
 	Artifact Pin
+	// GOOS/GOARCH override the runtime platform for pin selection (empty
+	// means runtime.GOOS/GOARCH). Tests set them to exercise the unsupported
+	// platform refusal and the Linux pins on one host; the shipped installer
+	// leaves them empty.
+	GOOS   string
+	GOARCH string
 	// Now stubs time for tests; nil means time.Now.
 	Now func() time.Time
 
@@ -104,16 +150,32 @@ type Installer struct {
 	running bool
 }
 
-// pin resolves the effective artifact identity.
-func (in *Installer) pin() Pin {
-	if in.Artifact.URL != "" || in.Artifact.SHA256 != "" || in.Artifact.Bytes != 0 {
-		return in.Artifact
+// platform reports the target platform whose pin the installer resolves.
+func (in *Installer) platform() (string, string) {
+	goos, goarch := in.GOOS, in.GOARCH
+	if goos == "" {
+		goos = runtime.GOOS
 	}
-	return FFmpegPin
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+	return goos, goarch
+}
+
+// pin resolves the effective artifact identity: the explicit Artifact when set
+// (tests), else the platform's pinned build. ok is false when nothing is
+// pinned for the platform.
+func (in *Installer) pin() (Pin, bool) {
+	if in.Artifact.URL != "" || in.Artifact.SHA256 != "" || in.Artifact.Bytes != 0 {
+		return in.Artifact, true
+	}
+	goos, goarch := in.platform()
+	return PlatformPin(goos, goarch)
 }
 
 // NewFFmpegInstaller builds the real installer writing under exeDir
-// (config.Resolve's neighborTools already probes exeDir/bin for ffmpeg).
+// (config.Resolve's neighborTools and media.ResolveTools both probe
+// exeDir/bin for ffmpeg on every platform).
 func NewFFmpegInstaller(exeDir, scratchDir string) *Installer {
 	return &Installer{
 		TargetDir:  filepath.Join(exeDir, "bin"),
@@ -138,13 +200,20 @@ func (in *Installer) Status() Status {
 var ErrBusy = errors.New("an FFmpeg install is already running")
 
 // Start begins an install. Single-flight: a second concurrent start is
-// ErrBusy (the API maps it to 409). Unsupported platforms refuse honestly.
-// The install outlives the HTTP request that triggered it: the context is
-// detached from cancellation and bounded by the fetch/verify timeouts.
+// ErrBusy (the API maps it to 409). Platforms with no pinned artifact are
+// refused honestly with the package-manager remedy. The install outlives the
+// HTTP request that triggered it: the context is detached from cancellation
+// and bounded by the fetch/extract/verify timeouts.
 func (in *Installer) Start(ctx context.Context) error {
-	if runtime.GOOS != "windows" {
+	goos, goarch := in.platform()
+	if _, ok := PlatformPin(goos, goarch); !ok {
 		return xcerr.E(xcerr.CodeUnsupportedMedia,
-			"automatic FFmpeg install is Windows-only here — use your system package manager", nil)
+			fmt.Sprintf("automatic FFmpeg install is not available on %s/%s — install FFmpeg with your package manager and point XCUT_FFMPEG/XCUT_FFPROBE at it", goos, goarch), nil)
+	}
+	pin, _ := in.pin()
+	if archiveKindFor(pin.URL) == archiveUnknown {
+		return xcerr.E(xcerr.CodeUnsupportedMedia,
+			"the pinned FFmpeg artifact has an unsupported archive format — refusing it", nil)
 	}
 	in.mu.Lock()
 	if in.running {
@@ -152,7 +221,6 @@ func (in *Installer) Start(ctx context.Context) error {
 		return xcerr.E(xcerr.CodeConflict, "an FFmpeg install is already running", ErrBusy)
 	}
 	in.running = true
-	pin := in.pin()
 	now := in.now()
 	in.st = Status{
 		Phase:     PhaseDownloading,
@@ -233,15 +301,15 @@ func (in *Installer) runErr(ctx context.Context) error {
 
 	// Download to scratch with on-the-fly hashing; the pinned size doubles
 	// as a hard ceiling so a hijacked source cannot stream forever.
-	pin := in.pin()
+	pin, _ := in.pin()
 	hasher := sha256.New()
-	zipPath := filepath.Join(in.ScratchDir, "ffmpeg-pinned.zip")
-	_ = os.Remove(zipPath) // a crashed previous attempt may leave one behind
-	f, err := os.Create(zipPath)
+	archivePath := filepath.Join(in.ScratchDir, "ffmpeg-pinned."+archiveSuffix(pin.URL))
+	_ = os.Remove(archivePath) // a crashed previous attempt may leave one behind
+	f, err := os.Create(archivePath)
 	if err != nil {
 		return xcerr.E(xcerr.CodeInternal, "cannot create the download file", err)
 	}
-	defer os.Remove(zipPath)
+	defer os.Remove(archivePath)
 	counter := &countingWriter{w: io.MultiWriter(f, hasher), total: pin.Bytes, last: 0, cb: in.setProgress}
 	fetch := in.Fetch
 	if fetch == nil {
@@ -276,7 +344,7 @@ func (in *Installer) runErr(ctx context.Context) error {
 	}
 
 	in.setPhase(PhaseExtracting)
-	ffmpegPath, ffprobePath, err := extractTools(zipPath, in.TargetDir)
+	ffmpegPath, ffprobePath, err := extractArchive(pin, archivePath, in.TargetDir)
 	if err != nil {
 		return err
 	}
@@ -297,7 +365,7 @@ func (in *Installer) runErr(ctx context.Context) error {
 	// still on disk — the UI's "finished, nothing left behind" claim was
 	// briefly false, and a test that polls exactly that window caught it.
 	if in.ScratchDir != "" {
-		_ = os.Remove(zipPath)
+		_ = os.Remove(archivePath)
 	}
 	in.succeed(ffmpegPath, ffprobePath)
 	return nil
@@ -392,6 +460,169 @@ func extractTools(zipPath, targetDir string) (ffmpegPath, ffprobePath string, er
 			"archive does not contain ffmpeg.exe and ffprobe.exe — refusing the artifact", nil)
 	}
 	return ffmpegPath, ffprobePath, nil
+}
+
+// extractTarTools pulls bin/ffmpeg and bin/ffprobe out of a Linux build
+// tarball (root is the archive's top-level directory). tar runs as a direct
+// argv child — no shell, no pipeline (AGENTS.md rule 2) — bounded by
+// extractTimeout, writing into a fresh staging directory. Only the two member
+// paths are named on its command line: the vendor's ffplay, headers and docs
+// are never unpacked, and entries outside the named members cannot land. The
+// archive was already hash-gated by runErr before this is reached.
+func extractTarTools(archivePath, targetDir, root string, xz bool) (ffmpegPath, ffprobePath string, err error) {
+	if root == "" || root == "." || root == ".." || strings.ContainsAny(root, "/\\") {
+		return "", "", xcerr.E(xcerr.CodeInternal,
+			"the pinned archive has no usable top-level directory — refusing the artifact", nil)
+	}
+	tarBin, lerr := exec.LookPath("tar")
+	if lerr != nil {
+		return "", "", xcerr.E(xcerr.CodeUnsupportedMedia,
+			"unpacking the downloaded archive needs the system tar — install tar and xz, or use your package manager", lerr)
+	}
+	stage, serr := os.MkdirTemp(filepath.Dir(archivePath), "extract-*")
+	if serr != nil {
+		return "", "", xcerr.E(xcerr.CodeInternal, "cannot create the extraction directory", serr)
+	}
+	defer os.RemoveAll(stage)
+
+	flag := "-xf"
+	if xz {
+		flag = "-xJf"
+	}
+	members := []string{root + "/bin/ffmpeg", root + "/bin/ffprobe"}
+	// tar runs with its working directory set to the staging dir and the
+	// archive named relative to it (../<base>): no absolute path or -C argument
+	// crosses the child's argument list, so a Windows drive letter can never be
+	// mistaken for a remote host by GNU tar (--force-local pins that reading on
+	// a POSIX host too, where it is a no-op).
+	archiveFromStage := filepath.ToSlash(filepath.Join("..", filepath.Base(archivePath)))
+	args := append([]string{"--force-local", flag, archiveFromStage, "--no-same-owner", "--no-same-permissions", "--"}, members...)
+	ctx, cancel := context.WithTimeout(context.Background(), extractTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, tarBin, args...)
+	cmd.Dir = stage
+	out, rerr := cmd.CombinedOutput()
+	if rerr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", "", xcerr.E(xcerr.CodeResourceLimit,
+				"unpacking the downloaded archive took too long — giving up", rerr)
+		}
+		return "", "", xcerr.E(xcerr.CodeInternal,
+			"cannot unpack the downloaded archive", fmt.Errorf("%w: %s", rerr, trimOutput(out)))
+	}
+
+	ffmpegPath = filepath.Join(targetDir, "ffmpeg")
+	ffprobePath = filepath.Join(targetDir, "ffprobe")
+	for _, tool := range []struct {
+		staged string
+		dst    string
+	}{
+		{filepath.Join(stage, filepath.FromSlash(members[0])), ffmpegPath},
+		{filepath.Join(stage, filepath.FromSlash(members[1])), ffprobePath},
+	} {
+		if fi, terr := os.Stat(tool.staged); terr != nil || fi.IsDir() {
+			return "", "", xcerr.E(xcerr.CodeInternal,
+				"archive does not contain ffmpeg and ffprobe — refusing the artifact", nil)
+		}
+		if cerr := installTool(tool.staged, tool.dst); cerr != nil {
+			return "", "", cerr
+		}
+	}
+	return ffmpegPath, ffprobePath, nil
+}
+
+// installTool copies a staged tool into the target directory with the same
+// crash-safe discipline extractFile uses: write beside the destination as
+// .partial, set the executable bit explicitly (tar just ran with
+// --no-same-permissions, so the mode must not depend on the archive's), then
+// rename into place.
+func installTool(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return xcerr.E(xcerr.CodeInternal, "cannot read the unpacked tool", err)
+	}
+	defer in.Close()
+	tmp := dst + ".partial"
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		return xcerr.E(xcerr.CodeInternal, "cannot write the install file", err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return xcerr.E(xcerr.CodeInternal, "cannot copy the unpacked tool", err)
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return xcerr.E(xcerr.CodeInternal, "cannot save the install file", err)
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		os.Remove(tmp)
+		return xcerr.E(xcerr.CodeInternal, "cannot mark the install file executable", err)
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
+		return xcerr.E(xcerr.CodeInternal, "cannot finalize the install file", err)
+	}
+	return nil
+}
+
+// archiveKind is the packaging a pinned artifact URL declares. The format is
+// decided from the pin's filename, never sniffed from downloaded bytes: the
+// extractor is chosen before anything is unpacked, and an unknown shape is
+// refused up front.
+type archiveKind int
+
+const (
+	archiveUnknown archiveKind = iota
+	archiveZip
+	archiveTar
+	archiveTarXZ
+)
+
+func archiveKindFor(rawURL string) archiveKind {
+	base := path.Base(rawURL)
+	switch {
+	case strings.HasSuffix(base, ".zip"):
+		return archiveZip
+	case strings.HasSuffix(base, ".tar.xz"):
+		return archiveTarXZ
+	case strings.HasSuffix(base, ".tar"):
+		return archiveTar
+	}
+	return archiveUnknown
+}
+
+// archiveSuffix names the scratch download after the pin's own packaging.
+func archiveSuffix(rawURL string) string {
+	base := path.Base(rawURL)
+	switch {
+	case strings.HasSuffix(base, ".tar.xz"):
+		return "tar.xz"
+	case strings.HasSuffix(base, ".tar"):
+		return "tar"
+	case strings.HasSuffix(base, ".zip"):
+		return "zip"
+	}
+	return "archive"
+}
+
+// extractArchive unpacks exactly the two tools a pinned archive carries, by
+// the packaging its URL names: the Windows zip (ffmpeg.exe/ffprobe.exe) or the
+// Linux tarball (ffmpeg/ffprobe).
+func extractArchive(pin Pin, archivePath, targetDir string) (ffmpegPath, ffprobePath string, err error) {
+	base := path.Base(pin.URL)
+	switch archiveKindFor(pin.URL) {
+	case archiveZip:
+		return extractTools(archivePath, targetDir)
+	case archiveTar:
+		return extractTarTools(archivePath, targetDir, strings.TrimSuffix(base, ".tar"), false)
+	case archiveTarXZ:
+		return extractTarTools(archivePath, targetDir, strings.TrimSuffix(base, ".tar.xz"), true)
+	default:
+		return "", "", xcerr.E(xcerr.CodeUnsupportedMedia,
+			"the pinned FFmpeg artifact has an unsupported archive format — refusing it", nil)
+	}
 }
 
 // safeZipName is the zip-slip guard: every installed entry must be a plain

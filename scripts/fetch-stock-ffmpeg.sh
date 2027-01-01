@@ -14,14 +14,19 @@
 #   (default: this host's own architecture; destdir default <repo>/.tools)
 # Prints the bin directory on the last line.
 #
-# How each digest was established, stated plainly: GitHub's release API publishes no
-# upstream digest for these assets (`digests: null`, checked 2026-09-23), so this is
-# not publisher-signed. arm64: the hash the tagged URL served to two independent
-# fetches on 2026-09-23 — the aarch64 host it is meant for, and an x86_64 laptop —
-# which agreed at the byte count recorded below. x64: the same procedure on
-# 2026-10-02 — an x86_64 laptop and the x86_64 compat node, independent fetches of
-# the same tag. The tag is an autobuild tag, so its assets do not move;
-# `master-latest`, which does move, is deliberately not used.
+# How each digest was established, stated plainly: the GitHub release API now
+# publishes a `digest` per asset; these are those `sha256:` values, and the
+# fetched bytes were re-hashed against them on 2027-01-01 on the Kylin aarch64
+# host (arm64) and verified against the API (both). The mirror pin in
+# internal/setup/setup.go carries the same URL, size and SHA256 — a test fails
+# if the two drift.
+#
+# Why a month-end tag: BtbN prunes daily autobuilds (the previous pin
+# `autobuild-2026-09-20-13-11` answered 404 on 2027-01-01); the release list
+# keeps the last day of each month back to 2025-01. `master-latest`, which
+# moves, is deliberately not used. The repository also moved from
+# `BtbN/FFmpeg-Builds` to `FFmpeg-Builds/FFmpeg-Builds`; the canonical URL is
+# used directly.
 #
 # For `go test ./...` that directory must go on PATH: the suite resolves ffmpeg and
 # ffprobe by name (internal/testmedia, media.requireFFmpeg), so XCUT_FFMPEG and
@@ -47,21 +52,21 @@ case "$ARCH" in
         ;;
 esac
 
-TAG="autobuild-2026-09-20-13-11"
+TAG="autobuild-2026-12-31-12-43"
 case "$ARCH" in
     arm64)
-        FILE="ffmpeg-n9.0.2-3-ga5923073bf-linuxarm64-gpl-9.0.tar.xz"
-        SHA256="031d4336d6a9fab8c0bc26c3bca4fab0c09fcfdd405a7ef6ce2aa4b535fddce9"
-        BYTES=126904212
+        FILE="ffmpeg-n9.1-70-g8012bd6348-linuxarm64-gpl-9.1.tar.xz"
+        SHA256="90db90eeb38bb8b73bf41649ad4fa115882515e9ae2a7901d6bb6c32da9fdf27"
+        BYTES=54422344
         ;;
     x64)
-        FILE="ffmpeg-n9.0.2-3-ga5923073bf-linux64-gpl-9.0.tar.xz"
-        SHA256="7569c7c00a421d4fb4636925a126e96e051bb5cdd0b0e0a91576ddfadddd9bff"
-        BYTES=150145424
+        FILE="ffmpeg-n9.1-70-g8012bd6348-linux64-gpl-9.1.tar.xz"
+        SHA256="ccf33a202987e869a76ae369baf12e5d98d4f585086f460f8980ce51e51e9943"
+        BYTES=65142508
         ;;
 esac
 DIR="${FILE%.tar.xz}"
-URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/$TAG/$FILE"
+URL="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$TAG/$FILE"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # `$1` (now $1 after the arch shift) is the destination as given; a relative one

@@ -90,8 +90,9 @@ func startServeCore(a *App, addr string) (*runningServe, error) {
 	// Component auto-install (owner directive): a double-clicked exe on a
 	// machine without FFmpeg gets a pinned-source, hash-checked download
 	// into the exe-neighbor bin/ dir config.Resolve already probes. The
-	// scratch zip lives under the workspace temp dir (bounded, removed
-	// when the install finishes either way).
+	// scratch archive (zip on Windows, tar.xz on Linux) lives under the
+	// workspace temp dir (bounded, removed when the install finishes either
+	// way).
 	if exe, exeErr := os.Executable(); exeErr == nil {
 		srv.Setup = setup.NewFFmpegInstaller(
 			filepath.Dir(exe), filepath.Join(a.Cfg.Workspace, "temp", "setup"))

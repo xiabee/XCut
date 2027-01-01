@@ -236,7 +236,7 @@ async function refreshHealth() {
     warn.hidden = h.ffmpeg !== "missing";
     $("btn-setup-ffmpeg").hidden = h.ffmpeg === "ok" || installPoll !== null;
     if (warn.hidden) setText($("syswarn-text"), "");
-    else setText($("syswarn-text"), t("FFmpeg not found — put ffmpeg.exe and ffprobe.exe next to xcut.exe (or in a bin folder beside it), or install them on PATH, then restart."));
+    else setText($("syswarn-text"), t("FFmpeg not found — put ffmpeg and ffprobe next to the xcut executable (or in a bin folder beside it), or install them on PATH, then restart."));
   } catch (_) {
     setText(el, t("offline"));
     el.className = "health bad";

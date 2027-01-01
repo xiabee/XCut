@@ -88,21 +88,20 @@ func TestSetupStatusNilInstaller(t *testing.T) {
 	}
 }
 
-// The FFmpeg installer drives a Windows-only path (the pinned artifact is a
-// Windows build); the HTTP tests below that exercise a real install belong on
-// Windows, where TestSetupRefusedOffWindows pins the honest refusal instead.
-func requireWindowsInstaller(t *testing.T) {
+// The FFmpeg installer is pinned per platform (Windows zip, Linux tarballs);
+// the HTTP tests below that exercise a real install run wherever a pin
+// exists. Refusal is tested deterministically by overriding the installer's
+// platform in TestSetupRefusedOnUnsupportedPlatform.
+func requireSupportedPlatform(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		t.Skip("automatic FFmpeg install is a Windows-only path; refusal tested by TestSetupRefusedOffWindows")
+	if _, ok := setup.PlatformPin(runtime.GOOS, runtime.GOARCH); !ok {
+		t.Skipf("no pinned FFmpeg artifact for %s/%s; refusal tested by TestSetupRefusedOnUnsupportedPlatform", runtime.GOOS, runtime.GOARCH)
 	}
 }
 
-func TestSetupRefusedOffWindows(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the refusal is the non-Windows behavior")
-	}
-	s, _ := setupServer(t)
+func TestSetupRefusedOnUnsupportedPlatform(t *testing.T) {
+	s, in := setupServer(t)
+	in.GOOS, in.GOARCH = "darwin", "arm64" // no pinned artifact: independent of the host running the test
 	rec, out := do(t, s, "POST", "/api/v1/setup/ffmpeg", "{}")
 	if rec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("POST on a platform with no pinned artifact: %d %v, want 415", rec.Code, out)
@@ -125,7 +124,7 @@ func TestSetupRefusedOffWindows(t *testing.T) {
 }
 
 func TestSetupInstallFlow(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	s, in := setupServer(t)
 	rec, out := do(t, s, "GET", "/api/v1/setup/ffmpeg", "")
 	if rec.Code != 200 || out["phase"] != "idle" {
@@ -175,7 +174,7 @@ func TestSetupInstallFlow(t *testing.T) {
 }
 
 func TestSetupStatusShapeWhileDownloading(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	s, in := setupServer(t)
 	// Stall the fetch so the status is sampled mid-download: the response
 	// must carry source, size and target for the UI's progress line.

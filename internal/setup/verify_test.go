@@ -148,7 +148,7 @@ func TestVerifyToolsRefusesAToolAnsweringAsItsSibling(t *testing.T) {
 // TestInstallVerifiesBothInstalledTools pins the wiring the pair needs: the
 // installer hands the verifier the two files it extracted, not one of them.
 func TestInstallVerifiesBothInstalledTools(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	root := t.TempDir()
 	in := installerFor(t, buildZip(t, root), filepath.Join(root, "bin"), filepath.Join(root, "scratch"))
 	var asked []string

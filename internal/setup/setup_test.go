@@ -116,24 +116,22 @@ func waitPhase(t *testing.T, in *Installer, want ...Phase) Status {
 	return Status{}
 }
 
-// requireWindowsInstaller gates the tests that drive Installer.Start's real
-// install path. Start refuses off Windows by design (the pinned Gyan.dev build
-// is a Windows artifact; every other platform is told to use its package
-// manager), so those tests are only meaningful where the path exists — and
-// TestStartRefusedOffWindows pins the refusal itself.
-func requireWindowsInstaller(t *testing.T) {
+// requireSupportedPlatform gates the tests that drive Installer.Start's real
+// install path through the platform's own pinned artifact. Every gate node
+// (Windows/amd64, Linux/amd64, Linux/arm64) has a pin; running the suite on a
+// platform with none would fail for the same reason Start refuses there, and
+// TestStartRefusesPlatformWithNoPinnedArtifact pins that refusal on every host.
+func requireSupportedPlatform(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		t.Skip("automatic FFmpeg install is a Windows-only path; refusal tested by TestStartRefusedOffWindows")
+	if _, ok := PlatformPin(runtime.GOOS, runtime.GOARCH); !ok {
+		t.Skipf("no pinned FFmpeg artifact for %s/%s; the refusal is tested by TestStartRefusesPlatformWithNoPinnedArtifact", runtime.GOOS, runtime.GOARCH)
 	}
 }
 
-func TestStartRefusedOffWindows(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the refusal is the non-Windows behavior")
-	}
+func TestStartRefusesPlatformWithNoPinnedArtifact(t *testing.T) {
 	root := t.TempDir()
 	in := installerFor(t, buildZip(t, root), filepath.Join(root, "bin"), filepath.Join(root, "scratch"))
+	in.GOOS, in.GOARCH = "darwin", "arm64" // no pinned artifact: the refusal must not depend on the host
 	err := in.Start(context.Background())
 	if err == nil {
 		t.Fatal("Start accepted on a platform with no pinned artifact")
@@ -141,8 +139,8 @@ func TestStartRefusedOffWindows(t *testing.T) {
 	if code := xcerr.CodeOf(err); code != xcerr.CodeUnsupportedMedia {
 		t.Fatalf("refusal code %q, want unsupported_media", code)
 	}
-	// The honest message must name the alternative, not just say "no".
-	if msg := xcerr.UserMessage(err); !strings.Contains(msg, "package manager") {
+	// The honest message must name the platform and the alternative, not just say "no".
+	if msg := xcerr.UserMessage(err); !strings.Contains(msg, "package manager") || !strings.Contains(msg, "darwin/arm64") {
 		t.Fatalf("refusal tells the user nothing actionable: %q", msg)
 	}
 	if st := in.Status(); st.Phase != PhaseIdle {
@@ -151,7 +149,7 @@ func TestStartRefusedOffWindows(t *testing.T) {
 }
 
 func TestInstallHappyPath(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	root := t.TempDir()
 	in := installerFor(t, buildZip(t, root), filepath.Join(root, "bin"), filepath.Join(root, "scratch"))
 	if err := in.Start(context.Background()); err != nil {
@@ -183,13 +181,14 @@ func TestInstallHappyPath(t *testing.T) {
 	}
 	// The UI reads this as "where did the binary on my machine come from", so it has
 	// to be the source the gates ran against — the same URL fetchPinned is given.
-	if st.Source != in.pin().URL {
-		t.Errorf("Status.Source = %q, want the pin's own URL %q", st.Source, in.pin().URL)
+	pin, _ := in.pin()
+	if st.Source != pin.URL {
+		t.Errorf("Status.Source = %q, want the pin's own URL %q", st.Source, pin.URL)
 	}
 }
 
 func TestInstallSingleFlight(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	root := t.TempDir()
 	payload := []byte("stalled")
 	release := make(chan struct{})
@@ -216,7 +215,7 @@ func TestInstallSingleFlight(t *testing.T) {
 }
 
 func TestInstallBadZipFailsHonest(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	root := t.TempDir()
 	payload := []byte("definitely not a zip")
 	in := &Installer{
@@ -428,7 +427,7 @@ func TestRealZipLayoutExtracts(t *testing.T) {
 // not) — a same-name partial would be consumed by the extract itself, which
 // is the self-healing case, not the orphan this sweep exists for.
 func TestInstallSweepsCrashedAttemptPartials(t *testing.T) {
-	requireWindowsInstaller(t)
+	requireSupportedPlatform(t)
 	root := t.TempDir()
 	target := filepath.Join(root, "bin")
 	if err := os.MkdirAll(target, 0o755); err != nil {
