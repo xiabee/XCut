@@ -35,6 +35,7 @@ func normalizeClips(ctx context.Context, tl *timeline.Timeline, clips []timeline
 	var done atomic.Int64
 	var mu sync.Mutex
 	var firstErr error
+	probes := &sourceProbes{}
 
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -58,12 +59,12 @@ func normalizeClips(ctx context.Context, tl *timeline.Timeline, clips []timeline
 				if workerCtx.Err() != nil {
 					return
 				}
-				probe, err := media.ProbeFile(workerCtx, opts.Tools, clips[idx].SourcePath)
+				hasAudio, err := probes.hasAudio(workerCtx, opts.Tools, clips[idx].SourcePath)
 				if err != nil {
 					fail(xcerr.E(xcerr.CodeRenderFailure, "cannot probe source for clip "+clips[idx].ID, err))
 					return
 				}
-				part, err := normalizeClip(workerCtx, tl, clips[idx], idx, fades[idx], probe.HasAudio, opts)
+				part, err := normalizeClip(workerCtx, tl, clips[idx], idx, fades[idx], hasAudio, opts)
 				if err != nil {
 					fail(err)
 					return
@@ -113,15 +114,16 @@ dispatch:
 }
 
 func normalizeClipsSerial(ctx context.Context, tl *timeline.Timeline, clips []timeline.Clip, fades [][2]float64, parts []string, opts Options) error {
+	probes := &sourceProbes{}
 	for i := range clips {
 		if err := ctx.Err(); err != nil {
 			return xcerr.E(xcerr.CodeCancelled, "render cancelled", err)
 		}
-		probe, err := media.ProbeFile(ctx, opts.Tools, clips[i].SourcePath)
+		hasAudio, err := probes.hasAudio(ctx, opts.Tools, clips[i].SourcePath)
 		if err != nil {
 			return xcerr.E(xcerr.CodeRenderFailure, "cannot probe source for clip "+clips[i].ID, err)
 		}
-		part, err := normalizeClip(ctx, tl, clips[i], i, fades[i], probe.HasAudio, opts)
+		part, err := normalizeClip(ctx, tl, clips[i], i, fades[i], hasAudio, opts)
 		if err != nil {
 			return err
 		}
@@ -134,6 +136,53 @@ func normalizeClipsSerial(ctx context.Context, tl *timeline.Timeline, clips []ti
 		opts.OnProgress(i+1, len(clips))
 	}
 	return nil
+}
+
+// sourceProbes answers one question per distinct source path — does the file
+// carry an audio stream? — for the whole render. Every clip from the same
+// source needs the same answer, and a reel is usually many clips cut from one
+// asset: probing per clip paid one ffprobe spawn per clip (measured 94–178 ms
+// each here), and each spawn also queued on the global process limiter
+// beside the encoders it was holding up. The first caller per path probes and
+// concurrent callers wait on that answer; a failure is shared the same way so
+// a broken source costs one probe, not one per clip.
+type sourceProbes struct {
+	mu      sync.Mutex
+	entries map[string]*sourceProbeEntry
+}
+
+type sourceProbeEntry struct {
+	done     chan struct{}
+	hasAudio bool
+	err      error
+}
+
+func (p *sourceProbes) hasAudio(ctx context.Context, tools media.Tools, path string) (bool, error) {
+	p.mu.Lock()
+	if p.entries == nil {
+		p.entries = make(map[string]*sourceProbeEntry)
+	}
+	e, ok := p.entries[path]
+	if !ok {
+		e = &sourceProbeEntry{done: make(chan struct{})}
+		p.entries[path] = e
+		p.mu.Unlock()
+		probe, err := media.ProbeFile(ctx, tools, path)
+		if err != nil {
+			e.err = err
+		} else {
+			e.hasAudio = probe.HasAudio
+		}
+		close(e.done)
+		return e.hasAudio, e.err
+	}
+	p.mu.Unlock()
+	select {
+	case <-e.done:
+		return e.hasAudio, e.err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 // defaultClipWorkers is the fallback when no process limit is configured.

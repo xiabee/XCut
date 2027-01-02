@@ -16,6 +16,29 @@ import (
 // child is invoked as `<this binary> -y -i …`, which the testing flag parser
 // would reject before any test ran.
 func TestMain(m *testing.M) {
+	// XCUT_FAKE_FFPROBE_LOG turns this binary into a recording ffprobe: each
+	// invocation appends its argv to the named file and answers the probe JSON
+	// ProbeFile parses. A path containing "silent" reports no audio stream, so
+	// one shim can serve two sources with different answers. XCUT_FAKE_FFPROBE_FAIL
+	// makes the child fail instead. The child side is the only place a probe
+	// count is observable without adding a production seam.
+	if logPath := os.Getenv("XCUT_FAKE_FFPROBE_LOG"); logPath != "" {
+		if f, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+			f.Close()
+		}
+		if os.Getenv("XCUT_FAKE_FFPROBE_FAIL") == "1" {
+			fmt.Fprintln(os.Stderr, "fake ffprobe: refused")
+			os.Exit(1)
+		}
+		audio := `,{"codec_type":"audio","codec_name":"aac","sample_rate":"48000","channels":2}`
+		if strings.Contains(os.Args[len(os.Args)-1], "silent") {
+			audio = ""
+		}
+		fmt.Printf(`{"format":{"duration":"10","format_name":"mov,mp4"},"streams":[`+
+			`{"codec_type":"video","codec_name":"h264","width":320,"height":240,"duration":"10"}%s]}`, audio)
+		os.Exit(0)
+	}
 	if os.Getenv("XCUT_FAKE_FFMPEG") == "1" {
 		// A test that wants the command line, not the failure, names a file for
 		// it: the arguments the product assembled are the thing under test, and
