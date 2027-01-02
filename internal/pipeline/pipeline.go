@@ -249,7 +249,7 @@ func (d Deps) analysisInputBase(ctx context.Context, asset *storage.Asset, baseO
 	}
 	opts := baseOpts
 	proxyPath, used, err := d.proxyStore().Ensure(ctx, d.tools(), asset.Path, asset.Fingerprint,
-		d.Cfg.Resource.AnalysisWidth, d.Cfg.Resource.FrameSampleFPS, d.Cfg.Resource.ProxyThreads, d.Log)
+		asset.Width, d.Cfg.Resource.AnalysisWidth, d.Cfg.Resource.FrameSampleFPS, d.Cfg.Resource.ProxyThreads, d.Log)
 	if err != nil {
 		// Proxy is an optimization, never a correctness gate.
 		d.Log.Warn("proxy generation failed; analyzing original", "asset", asset.ID, "err", err)

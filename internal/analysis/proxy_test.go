@@ -41,7 +41,7 @@ func TestProxyEnsureGeneratesOnce(t *testing.T) {
 	}
 
 	store := NewProxyStore(dir)
-	p, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 320, 2.0, 0, proxyLogger())
+	p, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 0, 320, 2.0, 0, proxyLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestProxyEnsureGeneratesOnce(t *testing.T) {
 		return hex.EncodeToString(sum[:])
 	}
 	h1 := proxyHash(p)
-	p2, used2, err := store.Ensure(context.Background(), proxyTools(), src, fp, 320, 2.0, 0, proxyLogger())
+	p2, used2, err := store.Ensure(context.Background(), proxyTools(), src, fp, 0, 320, 2.0, 0, proxyLogger())
 	if err != nil || !used2 || p2 != p {
 		t.Fatalf("second Ensure: path=%q used=%v err=%v", p2, used2, err)
 	}
@@ -106,7 +106,7 @@ func TestProxyHitRefreshesRecency(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := NewProxyStore(dir)
-	p, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 320, 2.0, 0, proxyLogger())
+	p, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 0, 320, 2.0, 0, proxyLogger())
 	if err != nil || !used {
 		t.Fatalf("Ensure: used=%v err=%v", used, err)
 	}
@@ -114,7 +114,7 @@ func TestProxyHitRefreshesRecency(t *testing.T) {
 	if err := os.Chtimes(p, backdated, backdated); err != nil {
 		t.Fatal(err)
 	}
-	p2, used2, err := store.Ensure(context.Background(), proxyTools(), src, fp, 320, 2.0, 0, proxyLogger())
+	p2, used2, err := store.Ensure(context.Background(), proxyTools(), src, fp, 0, 320, 2.0, 0, proxyLogger())
 	if err != nil || !used2 || p2 != p {
 		t.Fatalf("second Ensure: path=%q used=%v err=%v", p2, used2, err)
 	}
@@ -144,7 +144,7 @@ func TestProxyDeclinedWhenSourceFits(t *testing.T) {
 	}
 
 	store := NewProxyStore(dir)
-	p, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 640, 2.0, 0, proxyLogger())
+	p, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 0, 640, 2.0, 0, proxyLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +153,47 @@ func TestProxyDeclinedWhenSourceFits(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(dir, "proxy")); len(entries) != 0 {
 		t.Error("declined Ensure must not write files")
+	}
+}
+
+// TestProxyKnownWidthSkipsTheProbe: Ensure's decision needs only the source
+// width; when the caller supplies the asset row's recorded width (the probe
+// that keyed the fingerprint), no ffprobe runs — a bogus probe binary proves
+// it for both answers (generate and decline). sourceWidth 0 keeps the old
+// path: probe the file, and a missing ffprobe then surfaces as an error
+// rather than a guess.
+func TestProxyKnownWidthSkipsTheProbe(t *testing.T) {
+	if !testmedia.HasFFmpeg() {
+		t.Skip("ffmpeg not available")
+	}
+	dir := t.TempDir()
+	src, err := testmedia.Generate(dir, "src.mp4", testmedia.DefaultFixture(), 640, 480, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := media.Fingerprint(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := proxyTools()
+	tools.FFprobe = filepath.Join(t.TempDir(), "no-such-ffprobe")
+	store := NewProxyStore(dir)
+
+	p, used, err := store.Ensure(context.Background(), tools, src, fp, 640, 320, 2.0, 0, proxyLogger())
+	if err != nil {
+		t.Fatalf("a known source width must not probe the file: %v", err)
+	}
+	if !used || p == "" {
+		t.Fatalf("known 640-wide source against a 320 canvas: used=%v path=%q, want a proxy", used, p)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("proxy missing: %v", err)
+	}
+	if p, used, err := store.Ensure(context.Background(), tools, src, fp, 320, 320, 2.0, 0, proxyLogger()); err != nil || used || p != "" {
+		t.Fatalf("known 320-wide source against a 320 canvas: used=%v path=%q err=%v, want a probe-free decline", used, p, err)
+	}
+	if _, _, err := store.Ensure(context.Background(), tools, src, fp, 0, 320, 2.0, 0, proxyLogger()); err == nil {
+		t.Fatal("sourceWidth 0 must fall back to probing the file, and a missing ffprobe must surface")
 	}
 }
 
@@ -175,7 +216,7 @@ func TestProxyEviction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 320, 2.0, 0, proxyLogger()); err != nil || !used {
+		if _, used, err := store.Ensure(context.Background(), proxyTools(), src, fp, 0, 320, 2.0, 0, proxyLogger()); err != nil || !used {
 			t.Fatalf("proxy %d: used=%v err=%v", i, used, err)
 		}
 		fps = append(fps, fp)
@@ -308,7 +349,7 @@ func TestProxyGeometryChangeRegenerates(t *testing.T) {
 	store := NewProxyStore(dir)
 	ctx := context.Background()
 
-	p320, used, err := store.Ensure(ctx, proxyTools(), src, fp, 320, 2.0, 0, proxyLogger())
+	p320, used, err := store.Ensure(ctx, proxyTools(), src, fp, 0, 320, 2.0, 0, proxyLogger())
 	if err != nil || !used {
 		t.Fatalf("first proxy: used=%v err=%v", used, err)
 	}
@@ -318,7 +359,7 @@ func TestProxyGeometryChangeRegenerates(t *testing.T) {
 	}
 
 	// Wider analysis canvas → new proxy at 480, old one untouched.
-	p480, used, err := store.Ensure(ctx, proxyTools(), src, fp, 480, 2.0, 0, proxyLogger())
+	p480, used, err := store.Ensure(ctx, proxyTools(), src, fp, 0, 480, 2.0, 0, proxyLogger())
 	if err != nil || !used {
 		t.Fatalf("wider proxy: used=%v err=%v", used, err)
 	}
@@ -337,7 +378,7 @@ func TestProxyGeometryChangeRegenerates(t *testing.T) {
 	}
 
 	// Different sampling fps → another new proxy, ~5 fps.
-	p5, used, err := store.Ensure(ctx, proxyTools(), src, fp, 320, 5.0, 0, proxyLogger())
+	p5, used, err := store.Ensure(ctx, proxyTools(), src, fp, 0, 320, 5.0, 0, proxyLogger())
 	if err != nil || !used {
 		t.Fatalf("fps-changed proxy: used=%v err=%v", used, err)
 	}
@@ -353,7 +394,7 @@ func TestProxyGeometryChangeRegenerates(t *testing.T) {
 	}
 
 	// Same geometry again → reuse (no re-encode).
-	p480again, used, err := store.Ensure(ctx, proxyTools(), src, fp, 480, 2.0, 0, proxyLogger())
+	p480again, used, err := store.Ensure(ctx, proxyTools(), src, fp, 0, 480, 2.0, 0, proxyLogger())
 	if err != nil || !used || p480again != p480 {
 		t.Fatalf("reuse after geometry cycle: path=%q used=%v err=%v", p480again, used, err)
 	}

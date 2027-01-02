@@ -74,15 +74,24 @@ func (s *ProxyStore) EvictionPlan(maxBytes int64) (count int, bytes int64, err e
 // proxyThreads is the encode's own thread budget; <=0 inherits the tools'
 // default cap (the one-shot encode is decode-bound, so a higher budget here
 // is safe and measured to cut cold-start cost ~4x).
-func (s *ProxyStore) Ensure(ctx context.Context, tools media.Tools, srcPath, fingerprint string, width int, fps float64, proxyThreads int, log *slog.Logger) (proxyPath string, used bool, err error) {
-	probe, err := media.ProbeFile(ctx, tools, srcPath)
-	if err != nil {
-		return "", false, xcerr.E(xcerr.CodeInternal, "cannot probe source for proxy decision", err)
+//
+// sourceWidth is the source's recorded width when the caller already holds it
+// (the asset row's import probe — the same probe that keyed the fingerprint):
+// <=0 falls back to probing the file here. The decision only needs the width,
+// and a probe on every analyze was pure repeat cost — including on a warm cache
+// hit, where it delayed the answer the cache already had.
+func (s *ProxyStore) Ensure(ctx context.Context, tools media.Tools, srcPath, fingerprint string, sourceWidth, width int, fps float64, proxyThreads int, log *slog.Logger) (proxyPath string, used bool, err error) {
+	if sourceWidth <= 0 {
+		probe, perr := media.ProbeFile(ctx, tools, srcPath)
+		if perr != nil {
+			return "", false, xcerr.E(xcerr.CodeInternal, "cannot probe source for proxy decision", perr)
+		}
+		sourceWidth = probe.Width
 	}
 	// Decision: decode savings only exist when the source exceeds the
 	// analysis canvas. Even-width requirement keeps chroma alignment.
 	target := width - width%2
-	if probe.Width <= target {
+	if sourceWidth <= target {
 		return "", false, nil
 	}
 
@@ -159,7 +168,7 @@ func (s *ProxyStore) Ensure(ctx context.Context, tools media.Tools, srcPath, fin
 			return "", false, nil
 		}
 	}
-	log.Debug("analysis proxy ready", "source_width", probe.Width, "proxy_width", target, "fps", fps)
+	log.Debug("analysis proxy ready", "source_width", sourceWidth, "proxy_width", target, "fps", fps)
 	return p, true, nil
 }
 

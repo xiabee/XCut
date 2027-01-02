@@ -324,6 +324,38 @@ func TestProxyAnalysisTakesAudioFromTheOriginal(t *testing.T) {
 	}
 }
 
+// TestProxyAnalysisInputTrustsTheStoredWidth: analysisInputBase hands the
+// asset row's recorded width to Ensure, so the relay does not spawn a second
+// ffprobe for a number the import probe already stored. Proved by removing the
+// only ffprobe the pipeline could run: with the probe binary pointing at
+// nothing, a proxy-backed input still resolves (and generates) — hand 0 to
+// Ensure instead and this path falls back to the original.
+func TestProxyAnalysisInputTrustsTheStoredWidth(t *testing.T) {
+	d, p := analyzeSetup(t, 1)
+	assets, err := d.DB.ListAssets(context.Background(), p.ID)
+	if err != nil || len(assets) != 1 {
+		t.Fatalf("ListAssets: %d assets (%v)", len(assets), err)
+	}
+	asset := assets[0]
+	if asset.Width <= 0 {
+		t.Fatalf("fixture asset has no recorded width: %+v", asset)
+	}
+	proxyOn := true
+	d.Cfg.Resource.ProxyEnabled = &proxyOn
+	d.Cfg.Resource.AnalysisWidth = 160 // fixture is 320-wide → proxy decision fires
+	d.Cfg.FFmpeg.ProbeBin = filepath.Join(t.TempDir(), "no-such-ffprobe")
+	opts, _, path, err := d.analysisInputBase(context.Background(), &asset, d.analysisOpts(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opts.UseProxy || path == "" || path == asset.Path {
+		t.Fatalf("analysisInputBase fell back to the original (path=%q useProxy=%v) — it must trust the stored width instead of probing", path, opts.UseProxy)
+	}
+	if opts.AudioPath != asset.Path {
+		t.Fatalf("AudioPath=%q, want the original %q", opts.AudioPath, asset.Path)
+	}
+}
+
 // TestTimelineBackupAndRestore: a style regeneration backs up the previous
 // document, and RestoreTimelineBackup swaps it back (twice — the swap is
 // its own undo).
