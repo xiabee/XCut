@@ -379,6 +379,35 @@ sections are tagged; anything above the newest one is unreleased.
   JSON output.
 
 ### Changed
+- **A render probes each source once, not once per clip.** Every clip on the
+  parallel and serial normalization paths used to spawn its own `ffprobe` for
+  the same source file — the probe was only asked for `HasAudio`, the
+  silent-track decision — so a 30-clip short-form reel paid 30 probe spawns,
+  and each spawn queued on the global process limiter beside the encoders it was
+  delaying. A per-render `sourceProbes` memo now answers once per distinct
+  source path: concurrent clips of one source wait on the first probe, and a
+  failure is shared the same way, still naming the clip it was probing. Measured
+  on this host (profile auto, 4 process slots): a 12-clip × 2 s reel from one
+  720p source went from 12 probes to 1 — libx264 2.1 s → 1.8–1.9 s, h264_nvenc
+  2.8–2.9 s → 2.5–2.6 s; a 30-clip × 1.5 s short-form timeline 4.5–4.6 s →
+  3.7–4.0 s. Pinned by `TestSourceProbesKeepsOneAnswerPerPath`,
+  `TestNormalizeClipsProbesEachSourceOnce` (parallel and serial workers) and
+  `TestProbeFailureIsNamedAndShared`; removing the memo, or collapsing its key
+  to one slot, turns them red.
+- **The proxy decision trusts the asset's recorded width instead of probing
+  again.** `ProxyStore.Ensure` ran its own `media.ProbeFile` on every analyze
+  just to learn the source width the import probe had already recorded on the
+  asset row — including on a warm proxy-cache hit, where it was the one thing
+  standing between the call and the answer the cache already had. `Ensure` now
+  takes the recorded width (`<=0` keeps the probing fallback for callers that
+  hold only a path) and `analysisInputBase` passes `asset.Width`. Measured on
+  this host, warm `xcut analyze` of a 20 s 1280×720 clip already cached and
+  proxied: 232–275 ms → 160–182 ms, the same band as with the proxy knob off
+  (169–184 ms), and a cold analyze no longer pays the duplicate spawn either.
+  Pinned by `TestProxyKnownWidthSkipsTheProbe` (a bogus ffprobe binary: a known
+  width still generates and declines without probing, while 0 still probes and
+  surfaces the error) and `TestProxyAnalysisInputTrustsTheStoredWidth` (hand
+  0 to `Ensure` and the relay falls back to the original).
 - **The embedded web UI is served with a content ETag, gzip and revalidation
   headers.** `registerStatic` used to hand the embedded files straight to
   `http.FileServer`, which for an embedded FS has no modtime and therefore no

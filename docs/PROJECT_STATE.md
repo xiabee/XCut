@@ -3,13 +3,62 @@
 > The single source of truth for "what actually works right now".
 > A future agent reading only this file should know the real state.
 
-Updated: 2027-01-01 09:40 +0800 — session #42's paragraph below is the state
-that holds now; session #41's follows it, then #40's, then #39's, then #38's
-(reconstructed from the commits that landed its interrupted tree, since that
-night never wrote one), then #37's.
+Updated: 2027-01-02 21:15 +0800 — session #43's paragraph below is the state
+that holds now; session #42's follows it, then #41's, then #40's, then #39's,
+then #38's (reconstructed from the commits that landed its interrupted tree,
+since that night never wrote one), then #37's.
 This section is a session log, read oldest first: the state that holds now is
 the last paragraph before `Verification for the night: …` in the newest
 session paragraph.
+
+Session #43 (2027-01-02 21:10, after #42 pushed) removed the two repeated
+ffprobe spawns an ordinary run still paid; no behaviour change beyond fewer
+child processes, and the rendered outputs are byte-identical (sha256 equal on
+every before/after pair below). (1) **A render probes each source once, not
+once per clip.** Both normalization paths called `media.ProbeFile` per clip
+for one boolean — `HasAudio`, the silent-track decision — and every clip of a
+reel is usually cut from the same asset, so a 12-clip reel spawned 12 ffprobes
+and a 30-clip short-form timeline 30, each also queuing on the shared process
+limiter beside the encoders it was delaying. `sourceProbes` in
+`internal/render/parallel.go` now memoises the answer per distinct source
+path (concurrent clips wait on the first probe; a failure is shared the same
+way and still names the clip). Measured on this host with the product's auto
+profile (4 slots): a 12-clip × 2 s reel from one 720p source went libx264
+2.1 → 1.8–1.9 s and h264_nvenc (the auto pick here) 2.8–2.9 → 2.5–2.6 s; a
+30-clip × 1.5 s short-form timeline 4.5–4.6 → 3.7–4.0 s; ffprobe spawns
+12→1 and 30→1 (one `ffprobe -show_format -show_streams` on the 19 MB fixture
+measured 178 ms cold / ~94 ms warm). Three new tests pin it: per-path answers
+via the test binary acting as a recording ffprobe, six clips over two sources
+on both the parallel and serial paths (2 calls, not 6), and a refusing source
+shared by four clips (1 call, error still names the clip); mutations — losing
+the memo, or collapsing its map key to one slot — turn them red with the
+quoted counts or the wrong per-source answer. (2) **The proxy decision trusts
+the asset's recorded width.** `ProxyStore.Ensure` ran its own `ProbeFile` on
+every analyze for a width the import probe had already stored on the asset row
+— including on a warm proxy-cache hit, where it was the one thing between the
+call and the cached answer. `Ensure` now takes `sourceWidth` (`<=0` keeps the
+old probing fallback for callers holding only a path) and `analysisInputBase`
+passes `asset.Width`; warm `xcut analyze` of the already cached + proxied
+20 s 720p clip went 232–275 ms → 160–182 ms, the same band the 2026-09-23 row
+recorded with the proxy knob off (169–184 ms), and a cold analyze no longer
+pays the duplicate spawn either. `TestProxyKnownWidthSkipsTheProbe` (bogus
+ffprobe binary: known width still generates and declines without probing,
+while 0 still probes and surfaces the error) and
+`TestProxyAnalysisInputTrustsTheStoredWidth` pin both ends; forcing the probe
+or handing `Ensure` 0 from the pipeline each fails its test with the actual
+fallback path named. Process note: this laptop's PATH staticcheck (2025.1.1,
+built with go1.23) refuses the go1.26 stdlib (`file requires newer Go version
+go1.26`), so the gate's staticcheck step failed before reaching the code; the
+pinned build the gate's own comment names (2026.2.1) installed into
+`.tools/bin` cleared it — tool state, not a code finding.
+Verification for the night: self-run local channel only (no `xnightops` on
+this machine, no SSH route to the nodes), so no win-devops / kylin leg is
+claimed — `pwsh -File scripts/check.ps1 fast` PASS on this tree (880 passed /
+10 skipped, race subset cli/job/worker/pipeline 138 s green, staticcheck
+2026.2.1 clean, gitleaks history + working tree clean, steps not run: sh-n),
+with `go test -race -count=1 ./internal/render ./internal/analysis` green as
+well (the gate's race subset does not include those two packages, and the memo
+is new concurrency).
 
 Session #42 (2027-01-01 09:30, the continuation after #41 pushed) closed the
 last open ROADMAP code item: the one-click FFmpeg installer is no longer
